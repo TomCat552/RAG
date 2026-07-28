@@ -1,0 +1,37 @@
+# Environment variables
+.env
+.env.docker
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+
+# IDE
+.idea/
+.vscode/
+
+# Storage
+storage/
+data/
+
+# Docker volumes
+postgres_data/
+redis_data/
+neo4j_data/
+neo4j_logs/
+lsky_data/
+
+# Node
+node_modules/
+frontend/dist/
+frontend/.vite/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log

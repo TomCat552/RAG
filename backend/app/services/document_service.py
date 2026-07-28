@@ -1,0 +1,378 @@
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+from uuid import UUID
+
+from fastapi import HTTPException, UploadFile
+from sqlalchemy import delete, insert, select
+
+from app.core.settings import get_settings
+from app.db.redis import delete_document_progress, enqueue_document_task, get_document_progress, set_document_progress
+from app.db.models import Document, DocumentStatus
+from app.db.postgres import build_tenant_metadata, session_scope
+from app.services.embedding_service import embed_texts
+from app.services.mineru_service import parse_file as parse_with_mineru
+from app.services.mineru_service import should_use_mineru
+
+
+SUPPORTED_EXTENSIONS = {
+    ".txt",
+    ".md",
+    ".pdf",
+    ".doc",
+    ".docx",
+    ".ppt",
+    ".pptx",
+    ".xls",
+    ".xlsx",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".jp2",
+    ".webp",
+    ".gif",
+    ".bmp",
+}
+CHUNK_SIZE = 800
+
+
+def build_document_response(document: Document) -> dict:
+    return {
+        "id": document.id,
+        "space_id": document.space_id,
+        "filename": document.filename,
+        "chunk_count": document.chunk_count,
+        "status": document.status.value,
+        "created_at": document.created_at,
+        "progress": get_document_progress(str(document.id)),
+    }
+
+
+def save_uploaded_document(space_id: UUID, file: UploadFile) -> tuple[Path, str]:
+    filename = Path(file.filename or "upload.bin").name
+    extension = Path(filename).suffix.lower()
+    if extension not in SUPPORTED_EXTENSIONS:
+        raise HTTPException(status_code=415, detail="Unsupported document type")
+
+    settings = get_settings()
+    target_dir = Path(settings.upload_dir) / str(space_id)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    target_path = target_dir / filename
+    with target_path.open("wb") as handle:
+        shutil.copyfileobj(file.file, handle)
+    return target_path, filename
+
+
+def extract_text(file_path: Path) -> str:
+    suffix = file_path.suffix.lower()
+    if suffix in {".txt", ".md"}:
+        return file_path.read_text(encoding="utf-8")
+    if should_use_mineru(file_path):
+        return parse_with_mineru(file_path)
+    raise HTTPException(status_code=422, detail="Document content is empty or unreadable")
+
+
+def chunk_text(text: str) -> list[str]:
+    normalized = "\n".join(line.strip() for line in text.splitlines() if line.strip())
+    if not normalized:
+        return []
+
+    chunks: list[str] = []
+    buffer = ""
+    for paragraph in normalized.split("\n"):
+        candidate = paragraph if not buffer else f"{buffer}\n{paragraph}"
+        if len(candidate) <= CHUNK_SIZE:
+            buffer = candidate
+            continue
+        if buffer:
+            chunks.append(buffer)
+            buffer = ""
+        while len(paragraph) > CHUNK_SIZE:
+            chunks.append(paragraph[:CHUNK_SIZE])
+            paragraph = paragraph[CHUNK_SIZE:]
+        buffer = paragraph
+    if buffer:
+        chunks.append(buffer)
+    return chunks
+
+
+def store_document(space_id: UUID, schema_name: str, uploaded_by: UUID, file: UploadFile) -> dict:
+    target_path, filename = save_uploaded_document(space_id, file)
+
+    with session_scope() as session:
+        document = Document(
+            space_id=space_id,
+            filename=filename,
+            file_path=str(target_path),
+            chunk_count=0,
+            status=DocumentStatus.PROCESSING,
+            uploaded_by=uploaded_by,
+        )
+        session.add(document)
+        session.flush()
+        document_id = document.id
+        max_attempts = get_settings().document_task_max_retries + 1
+        set_document_progress(
+            str(document_id),
+            {
+                "stage": "QUEUED",
+                "attempt": 0,
+                "max_attempts": max_attempts,
+                "message": "任务已入队，等待 worker 处理",
+                "last_error": None,
+            },
+        )
+        result = build_document_response(document)
+
+    enqueue_document_task(
+        {
+            "document_id": str(document_id),
+            "space_id": str(space_id),
+            "schema_name": schema_name,
+            "uploaded_by": str(uploaded_by),
+            "file_path": str(target_path),
+            "filename": filename,
+            "attempt": 1,
+        }
+    )
+    return result
+
+
+def process_document_task(document_id: UUID, space_id: UUID, schema_name: str, file_path: str, filename: str) -> None:
+    target_path = Path(file_path)
+    settings = get_settings()
+    progress = get_document_progress(str(document_id))
+    max_attempts = progress["max_attempts"] if progress else settings.document_task_max_retries + 1
+
+    set_document_progress(
+        str(document_id),
+        {
+            "stage": "PARSING",
+            "attempt": progress["attempt"] if progress else 1,
+            "max_attempts": max_attempts,
+            "message": "MinerU / 文本解析中",
+            "last_error": None,
+        },
+    )
+    text = extract_text(target_path)
+
+    set_document_progress(
+        str(document_id),
+        {
+            "stage": "CHUNKING",
+            "attempt": progress["attempt"] if progress else 1,
+            "max_attempts": max_attempts,
+            "message": "文本切分中",
+            "last_error": None,
+        },
+    )
+    chunks = chunk_text(text)
+    if not chunks:
+        raise ValueError("Document content is empty after parsing")
+
+    set_document_progress(
+        str(document_id),
+        {
+            "stage": "EMBEDDING",
+            "attempt": progress["attempt"] if progress else 1,
+            "max_attempts": max_attempts,
+            "message": "向量生成中",
+            "last_error": None,
+        },
+    )
+    embeddings = embed_texts(chunks)
+
+    metadata = build_tenant_metadata(schema_name)
+    chunks_table = metadata.tables[f"{schema_name}.chunks"]
+
+    set_document_progress(
+        str(document_id),
+        {
+            "stage": "INDEXING",
+            "attempt": progress["attempt"] if progress else 1,
+            "max_attempts": max_attempts,
+            "message": "向量写库中",
+            "last_error": None,
+        },
+    )
+
+    with session_scope() as session:
+        document = session.scalar(
+            select(Document).where(Document.id == document_id, Document.space_id == space_id)
+        )
+        if not document:
+            raise ValueError("Document record not found")
+        session.execute(delete(chunks_table).where(chunks_table.c.document_id == document_id))
+        session.execute(
+            insert(chunks_table),
+            [
+                {
+                    "document_id": document_id,
+                    "content": chunk,
+                    "embedding": embeddings[index],
+                    "metadata": {"filename": filename, "chunk_index": index},
+                }
+                for index, chunk in enumerate(chunks)
+            ],
+        )
+        document.chunk_count = len(chunks)
+        document.status = DocumentStatus.COMPLETED
+    
+    # 处理文档中的图片（上传到图床）
+    from app.services.lsky_service import process_document_images
+    from app.services.mineru_service import get_parsed_dir
+    try:
+        # 获取解析输出目录（MinerU 会将 ZIP 解压到此目录）
+        parsed_dir = get_parsed_dir(target_path)
+        
+        # 使用解析目录（图片在 parsed/images/ 中）
+        if parsed_dir.exists():
+            image_base_dir = parsed_dir
+        else:
+            image_base_dir = Path(settings.upload_dir) / str(space_id)
+        
+        print(f"[Document Processing] Image base directory: {image_base_dir}")
+        process_document_images(document_id, schema_name, text, image_base_dir, space_id)
+    except Exception as e:
+        # 图片处理失败不影响文档状态
+        print(f"Warning: Failed to process document images: {e}")
+        import traceback
+        traceback.print_exc()
+    
+    set_document_progress(
+        str(document_id),
+        {
+            "stage": "COMPLETED",
+            "attempt": progress["attempt"] if progress else 1,
+            "max_attempts": max_attempts,
+            "message": "处理完成",
+            "last_error": None,
+        },
+    )
+
+
+def mark_document_failed(document_id: UUID, space_id: UUID) -> None:
+    with session_scope() as session:
+        document = session.scalar(
+            select(Document).where(Document.id == document_id, Document.space_id == space_id)
+        )
+        if document:
+            document.status = DocumentStatus.FAILED
+
+
+def list_documents(space_id: UUID, page: int = 1, page_size: int = 20, keyword: str | None = None) -> dict:
+    """列出文档（支持分页和搜索）"""
+    with session_scope() as session:
+        query = select(Document).where(Document.space_id == space_id)
+        
+        # 搜索过滤
+        if keyword:
+            query = query.where(Document.filename.ilike(f"%{keyword}%"))
+        
+        # 获取总数
+        from sqlalchemy import func
+        count_query = select(func.count()).select_from(query.subquery())
+        total = session.scalar(count_query)
+        
+        # 分页查询
+        offset = (page - 1) * page_size
+        rows = session.execute(
+            query.order_by(Document.created_at.desc())
+            .offset(offset)
+            .limit(page_size)
+        ).scalars().all()
+        
+        return {
+            "items": [build_document_response(row) for row in rows],
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "total_pages": (total + page_size - 1) // page_size,
+        }
+
+
+def get_document_preview(space_id: UUID, schema_name: str, document_id: UUID) -> dict:
+    metadata = build_tenant_metadata(schema_name)
+    chunks_table = metadata.tables[f"{schema_name}.chunks"]
+
+    with session_scope() as session:
+        document = session.scalar(
+            select(Document).where(Document.id == document_id, Document.space_id == space_id)
+        )
+        if not document:
+            raise HTTPException(status_code=404, detail="Document not found")
+
+        rows = session.execute(
+            select(chunks_table.c.content, chunks_table.c.metadata)
+            .where(chunks_table.c.document_id == document_id)
+            .order_by(chunks_table.c.created_at.asc())
+        ).mappings().all()
+
+    sorted_rows = sorted(rows, key=lambda item: int(item["metadata"].get("chunk_index", 0)))
+    content = "\n\n".join(item["content"] for item in sorted_rows)
+    return {
+        "document_id": document.id,
+        "filename": document.filename,
+        "content": content,
+    }
+
+
+def delete_document(space_id: UUID, schema_name: str, document_id: UUID) -> None:
+    """删除文档及其向量数据和图床图片"""
+    metadata = build_tenant_metadata(schema_name)
+    chunks_table = metadata.tables[f"{schema_name}.chunks"]
+    
+    # 先删除图床图片（在删除文档记录之前）
+    from app.services.lsky_service import delete_document_images
+    try:
+        delete_document_images(document_id)
+    except Exception as e:
+        print(f"Warning: Failed to delete document images from Lsky: {e}")
+    
+    with session_scope() as session:
+        # 查找文档
+        document = session.scalar(
+            select(Document).where(Document.id == document_id, Document.space_id == space_id)
+        )
+        if not document:
+            raise HTTPException(status_code=404, detail="Document not found")
+        
+        # 删除租户 schema 中的 chunks（向量数据）
+        session.execute(
+            delete(chunks_table).where(chunks_table.c.document_id == document_id)
+        )
+        
+        # 删除文档记录（会级联删除 document_images 表中的关联记录）
+        session.delete(document)
+        
+        # 删除上传的文件
+        file_path = Path(document.file_path)
+        if file_path.exists():
+            try:
+                file_path.unlink()
+            except Exception as e:
+                print(f"Warning: Failed to delete file {file_path}: {e}")
+        
+        # 清理 Redis 中的进度信息
+        delete_document_progress(str(document_id))
+
+
+def batch_delete_documents(space_id: UUID, schema_name: str, document_ids: list[UUID]) -> dict:
+    """批量删除文档"""
+    deleted_count = 0
+    failed_ids = []
+    
+    for doc_id in document_ids:
+        try:
+            delete_document(space_id, schema_name, doc_id)
+            deleted_count += 1
+        except Exception as e:
+            print(f"Warning: Failed to delete document {doc_id}: {e}")
+            failed_ids.append(str(doc_id))
+    
+    return {
+        "deleted_count": deleted_count,
+        "failed_count": len(failed_ids),
+        "failed_ids": failed_ids,
+    }
