@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
@@ -8,6 +9,9 @@ from sqlalchemy import select
 from app.db.models import SystemConfig, User, UserRole, UserStatus
 from app.db.postgres import session_scope
 from app.core.security import hash_password
+from app.services.graph_service import sync_user_node
+
+logger = logging.getLogger(__name__)
 
 
 def is_superadmin(user_id: UUID) -> bool:
@@ -188,14 +192,84 @@ def init_system_configs() -> None:
             "value": str(settings.reranker_timeout_seconds),
             "desc": "Reranker 超时时间（秒）"
         },
+        # Redis 配置
+        {
+            "key": "REDIS_HOST",
+            "value": settings.redis_host,
+            "desc": "Redis 主机地址"
+        },
+        {
+            "key": "REDIS_PORT",
+            "value": str(settings.redis_port),
+            "desc": "Redis 端口"
+        },
+        {
+            "key": "REDIS_DB",
+            "value": str(settings.redis_db),
+            "desc": "Redis 数据库编号"
+        },
+        {
+            "key": "REDIS_PASSWORD",
+            "value": settings.redis_password or "",
+            "desc": "Redis 密码（可选）"
+        },
+        # Neo4j 配置
+        {
+            "key": "NEO4J_URI",
+            "value": settings.neo4j_uri,
+            "desc": "Neo4j 连接地址"
+        },
+        {
+            "key": "NEO4J_USER",
+            "value": settings.neo4j_user,
+            "desc": "Neo4j 用户名"
+        },
+        {
+            "key": "NEO4J_PASSWORD",
+            "value": settings.neo4j_password,
+            "desc": "Neo4j 密码"
+        },
+        # Graph Extraction 配置
+        {
+            "key": "GRAPH_API_URL",
+            "value": settings.graph_api_url,
+            "desc": "Graph Extraction API 地址"
+        },
+        {
+            "key": "GRAPH_API_KEY",
+            "value": settings.graph_api_key,
+            "desc": "Graph Extraction API 密钥"
+        },
+        {
+            "key": "GRAPH_MODEL",
+            "value": settings.graph_model,
+            "desc": "Graph Extraction 模型名称"
+        },
+        {
+            "key": "GRAPH_TIMEOUT_SECONDS",
+            "value": str(settings.graph_timeout_seconds),
+            "desc": "Graph Extraction 超时时间（秒）"
+        },
+        {
+            "key": "GRAPH_MAX_ENTITIES_PER_CHUNK",
+            "value": str(settings.graph_max_entities_per_chunk),
+            "desc": "每个 Chunk 最多抽取实体数"
+        },
+        {
+            "key": "GRAPH_ENTITY_TYPES",
+            "value": settings.graph_entity_types,
+            "desc": "实体类型列表（逗号分隔）- 针对需求场景: Requirement,Module,Feature,TestScenario,Actor,Constraint,BusinessRule,Risk,Priority,DataEntity,Interface,Process"
+        },
+        {
+            "key": "GRAPH_RELATION_TYPES",
+            "value": settings.graph_relation_types,
+            "desc": "关系类型列表（逗号分隔）- 针对需求场景: BELONGS_TO,DEPENDS_ON,DERIVES_FROM,EXTENDS,IMPLEMENTS,TESTS,COVERS,RELATES_TO,TRIGGERS,FLOWS_TO,CONTRADICTS,HAS_PRIORITY"
+        },
     ]
     
     with session_scope() as session:
         for item in config_mapping:
-            # 跳过空值（由 superadmin 手动配置）
-            if not item["value"]:
-                print(f"[Config Init] Skipping {item['key']}: value is empty")
-                continue
+            config_value = item["value"] if item["value"] is not None else ""
             
             # 检查是否已存在
             config = session.scalar(
@@ -204,23 +278,23 @@ def init_system_configs() -> None:
             
             if config:
                 # 更新现有配置
-                config.config_value = item["value"]
+                config.config_value = config_value
                 config.description = item["desc"]
-                print(f"[Config Init] Updated {item['key']}")
+                logger.info("[Config Init] Updated %s", item['key'])
             else:
                 # 创建新配置
                 config = SystemConfig(
                     id=uuid4(),
                     config_key=item["key"],
-                    config_value=item["value"],
+                    config_value=config_value,
                     description=item["desc"],
                 )
                 session.add(config)
-                print(f"[Config Init] Created {item['key']}")
+                logger.info("[Config Init] Created %s", item['key'])
         
         session.flush()
     
-    print("[Config Init] System configs initialization completed")
+    logger.info("[Config Init] System configs initialization completed")
 
 
 def ensure_superadmin() -> None:
@@ -237,7 +311,7 @@ def ensure_superadmin() -> None:
     admin_password = settings.admin_password
     
     if not admin_username or not admin_password:
-        print("[SuperAdmin Init] ADMIN_USERNAME or ADMIN_PASSWORD not set in env, skipping auto-creation")
+        logger.warning("[SuperAdmin Init] ADMIN_USERNAME or ADMIN_PASSWORD not set in env, skipping auto-creation")
         return
     
     with session_scope() as session:
@@ -250,9 +324,16 @@ def ensure_superadmin() -> None:
             # 如果存在但不是 superadmin，升级角色
             if existing.role != UserRole.SUPER_ADMIN:
                 existing.role = UserRole.SUPER_ADMIN
-                print(f"[SuperAdmin Init] Upgraded user '{admin_username}' to SUPER_ADMIN")
+                sync_user_node(
+                    user_id=existing.id,
+                    username=existing.username,
+                    role=existing.role.value,
+                    status=existing.status.value,
+                    created_at=existing.created_at,
+                )
+                logger.info("[SuperAdmin Init] Upgraded user '%s' to SUPER_ADMIN", admin_username)
             else:
-                print(f"[SuperAdmin Init] SuperAdmin '{admin_username}' already exists")
+                logger.info("[SuperAdmin Init] SuperAdmin '%s' already exists", admin_username)
             return
         
         # 创建 superadmin
@@ -265,4 +346,11 @@ def ensure_superadmin() -> None:
         )
         session.add(user)
         session.flush()
-        print(f"[SuperAdmin Init] Created SuperAdmin user: {admin_username}")
+        sync_user_node(
+            user_id=user.id,
+            username=user.username,
+            role=user.role.value,
+            status=user.status.value,
+            created_at=user.created_at,
+        )
+        logger.info("[SuperAdmin Init] Created SuperAdmin user: %s", admin_username)

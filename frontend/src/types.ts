@@ -69,3 +69,57 @@ export type SystemConfig = {
   description: string | null;
   updated_at: string | null;
 };
+
+export type GraphJob = {
+  document_id: string;
+  space_id: string;
+  status: string;
+  model: string | null;
+  chunk_count: number;
+  entity_count: number;
+  relation_count: number;
+  aliases_merged: number;
+  error_message: string | null;
+  updated_at: string;
+};
+
+export type GraphNode = {
+  id: string;
+  label: string;
+  node_type: string;
+  degree: number;
+  description: string | null;
+  document_count: number;
+  aliases: string[];
+};
+
+export type GraphEdge = {
+  source: string;
+  target: string;
+  relation_type: string;
+  description: string | null;
+  weight: number;
+};
+
+export type GraphOverview = {
+  space_id: string;
+  entity_count: number;
+  relation_count: number;
+  chunk_count: number;
+  document_count: number;
+  jobs: GraphJob[];
+  top_entities: GraphNode[];
+  edges: GraphEdge[];
+};
+
+export type GraphEntityDetail = {
+  entity: GraphNode;
+  neighbors: GraphNode[];
+  relations: GraphEdge[];
+  documents: {
+    document_id: string;
+    filename: string;
+    chunk_index: number;
+    content: string;
+  }[];
+};

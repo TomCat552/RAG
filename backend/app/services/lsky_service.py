@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import re
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -11,6 +12,8 @@ from app.core.settings import get_settings
 from app.db.postgres import session_scope
 from app.db.models import DocumentImage, SystemConfig
 from sqlalchemy import select
+
+logger = logging.getLogger(__name__)
 
 
 def get_lsky_api_url() -> str:
@@ -122,7 +125,7 @@ def delete_document_images(document_id: UUID) -> None:
                 delete_from_lsky(image.image_key)
             except Exception as e:
                 # 记录错误但继续删除其他图片
-                print(f"Warning: Failed to delete image {image.image_key} from Lsky: {e}")
+                logger.warning("Failed to delete image %s from Lsky: %s", image.image_key, e)
         
         # 删除数据库记录
         for image in images:
@@ -147,24 +150,24 @@ def process_document_images(
     """处理文档中的图片：提取、上传到图床、保存关联"""
     image_refs = extract_images_from_markdown(content)
     if not image_refs:
-        print(f"[Image Processing] No image references found in document {document_id}")
+        logger.info("[Image Processing] No image references found in document %s", document_id)
         return
     
-    print(f"[Image Processing] Found {len(image_refs)} image references in document {document_id}")
-    print(f"[Image Processing] Upload directory: {upload_dir}")
+    logger.info("[Image Processing] Found %s image references in document %s", len(image_refs), document_id)
+    logger.info("[Image Processing] Upload directory: %s", upload_dir)
     
     # 检查 Lsky Token 是否配置
     try:
         token = get_lsky_token()
-        print(f"[Image Processing] Lsky Token: {'configured' if token else 'not configured'}")
+        logger.info("[Image Processing] Lsky Token: %s", 'configured' if token else 'not configured')
     except Exception as e:
-        print(f"[Image Processing] Warning: Lsky Token not configured: {e}")
+        logger.warning("[Image Processing] Lsky Token not configured: %s", e)
         return
     
     uploaded_images = {}
     
     for image_ref in image_refs:
-        print(f"[Image Processing] Processing image reference: {image_ref}")
+        logger.info("[Image Processing] Processing image reference: %s", image_ref)
         
         # 如果是相对路径，尝试从上传目录读取
         if not image_ref.startswith(('http://', 'https://')):
@@ -174,19 +177,19 @@ def process_document_images(
             else:
                 image_path = upload_dir / 'images' / Path(image_ref).name
             
-            print(f"[Image Processing] Looking for image at: {image_path}")
-            print(f"[Image Processing] File exists: {image_path.exists()}")
+            logger.info("[Image Processing] Looking for image at: %s", image_path)
+            logger.info("[Image Processing] File exists: %s", image_path.exists())
             
             if image_path.exists() and image_path.is_file():
                 try:
                     # 上传到图床
-                    print(f"[Image Processing] Uploading {image_path.name} to Lsky...")
+                    logger.info("[Image Processing] Uploading %s to Lsky...", image_path.name)
                     result = upload_to_lsky(image_path)
                     image_key = result['key']
                     image_url = result['url']
                     image_name = result.get('origin_name', Path(image_ref).name)
                     
-                    print(f"[Image Processing] Uploaded successfully: {image_url}")
+                    logger.info("[Image Processing] Uploaded successfully: %s", image_url)
                     
                     # 保存关联
                     save_document_image(document_id, image_key, image_url, image_name)
@@ -194,11 +197,11 @@ def process_document_images(
                     # 记录替换映射
                     uploaded_images[image_ref] = image_url
                 except Exception as e:
-                    print(f"[Image Processing] Error uploading image {image_ref}: {e}")
+                    logger.error("[Image Processing] Error uploading image %s: %s", image_ref, e)
                     import traceback
                     traceback.print_exc()
             else:
-                print(f"[Image Processing] Image file not found: {image_path}")
+                logger.warning("[Image Processing] Image file not found: %s", image_path)
     
     # 如果有图片上传成功，更新 chunks 中的图片引用
     if uploaded_images:

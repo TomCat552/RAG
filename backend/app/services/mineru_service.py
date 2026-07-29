@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import logging
 import time
 import zipfile
 from pathlib import Path
@@ -10,6 +11,8 @@ from fastapi import HTTPException
 
 from app.services.config_service import get_config_or_raise, get_config
 from app.core.settings import get_settings
+
+logger = logging.getLogger(__name__)
 
 
 SUPPORTED_MINERU_EXTENSIONS = {
@@ -115,14 +118,14 @@ def _download_and_extract_zip(client: httpx.Client, zip_url: str, output_dir: Pa
     output_dir.mkdir(parents=True, exist_ok=True)
     zip_path = output_dir / f"{file_stem}.zip"
     zip_path.write_bytes(response.content)
-    print(f"[MinerU] Saved ZIP: {zip_path}")
+    logger.info("[MinerU] Saved ZIP: %s", zip_path)
     
     markdown_content = None
     extracted_files = []
     
     with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
         file_list = archive.namelist()
-        print(f"[MinerU] ZIP contains {len(file_list)} files")
+        logger.info("[MinerU] ZIP contains %s files", len(file_list))
         
         # 提取所有文件
         for name in file_list:
@@ -141,13 +144,13 @@ def _download_and_extract_zip(client: httpx.Client, zip_url: str, output_dir: Pa
             if name.endswith("full.md"):
                 markdown_content = file_data.decode("utf-8")
             
-            print(f"[MinerU] Extracted: {name} ({len(file_data)} bytes)")
+            logger.info("[MinerU] Extracted: %s (%s bytes)", name, len(file_data))
     
     if markdown_content is None:
         raise HTTPException(status_code=502, detail="MinerU result package does not contain full.md")
     
-    print(f"[MinerU] Total extracted: {len(extracted_files)} files")
-    print(f"[MinerU] Output directory: {output_dir}")
+    logger.info("[MinerU] Total extracted: %s files", len(extracted_files))
+    logger.info("[MinerU] Output directory: %s", output_dir)
     
     return markdown_content
 

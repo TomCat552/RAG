@@ -1,6 +1,6 @@
 import { NavLink, Outlet } from "react-router-dom";
 import type { Space, User } from "../types";
-import { LayoutDashboard, FileText, Search, Users, Settings, LogOut, Brain, Settings2, ShieldCheck, Globe } from "lucide-react";
+import { LayoutDashboard, FileText, Search, Users, Settings, LogOut, Brain, Settings2, ShieldCheck, Globe, Network } from "lucide-react";
 
 type LayoutProps = {
   user: User;
@@ -14,6 +14,7 @@ const baseNavItems = [
   { path: "/", label: "仪表盘", icon: LayoutDashboard, color: "text-blue-600 dark:text-blue-400", bgColor: "bg-blue-50 dark:bg-blue-900/20" },
   { path: "/documents", label: "文档管理", icon: FileText, color: "text-emerald-600 dark:text-emerald-400", bgColor: "bg-emerald-50 dark:bg-emerald-900/20" },
   { path: "/query", label: "知识查询", icon: Search, color: "text-purple-600 dark:text-purple-400", bgColor: "bg-purple-50 dark:bg-purple-900/20" },
+  { path: "/graph", label: "知识图谱", icon: Network, color: "text-cyan-600 dark:text-cyan-400", bgColor: "bg-cyan-50 dark:bg-cyan-900/20" },
   { path: "/members", label: "成员管理", icon: Users, color: "text-amber-600 dark:text-amber-400", bgColor: "bg-amber-50 dark:bg-amber-900/20" },
   { path: "/settings", label: "空间设置", icon: Settings, color: "text-slate-600 dark:text-slate-400", bgColor: "bg-slate-50 dark:bg-slate-900/20" },
 ];

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import time
 from uuid import UUID
 
@@ -7,10 +8,12 @@ from app.core.settings import get_settings
 from app.db.redis import enqueue_document_task, pop_document_task, set_document_progress
 from app.services.document_service import mark_document_failed, process_document_task
 
+logger = logging.getLogger(__name__)
+
 
 def run_worker() -> None:
     settings = get_settings()
-    print(f"Worker started, polling every {settings.worker_poll_timeout_seconds}s...")
+    logger.info("Worker started, polling every %ss...", settings.worker_poll_timeout_seconds)
     
     while True:
         try:
@@ -23,7 +26,7 @@ def run_worker() -> None:
             attempt = int(task.get("attempt", 1))
             max_attempts = settings.document_task_max_retries + 1
             
-            print(f"Processing document {document_id} (attempt {attempt}/{max_attempts})")
+            logger.info("Processing document %s (attempt %s/%s)", document_id, attempt, max_attempts)
             
             set_document_progress(
                 str(document_id),
@@ -45,12 +48,12 @@ def run_worker() -> None:
                 filename=task["filename"],
             )
             elapsed = time.time() - start_time
-            print(f"Document {document_id} processed in {elapsed:.2f}s")
+            logger.info("Document %s processed in %.2fs", document_id, elapsed)
             
         except Exception as exc:
             if 'document_id' in dir() and 'attempt' in dir():
                 if attempt < max_attempts:
-                    print(f"Document {document_id} failed, retrying ({attempt}/{max_attempts}): {exc}")
+                    logger.warning("Document %s failed, retrying (%s/%s): %s", document_id, attempt, max_attempts, exc)
                     set_document_progress(
                         str(document_id),
                         {
@@ -66,7 +69,7 @@ def run_worker() -> None:
                     enqueue_document_task(retry_payload)
                     continue
 
-                print(f"Document {document_id} failed permanently: {exc}")
+                logger.error("Document %s failed permanently: %s", document_id, exc)
                 set_document_progress(
                     str(document_id),
                     {
@@ -79,5 +82,5 @@ def run_worker() -> None:
                 )
                 mark_document_failed(document_id=document_id, space_id=space_id)
             else:
-                print(f"Worker error: {exc}")
+                logger.error("Worker error: %s", exc)
                 time.sleep(1)

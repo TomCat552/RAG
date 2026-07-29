@@ -7,6 +7,7 @@ import { LoginPage } from "./pages/LoginPage";
 import { Layout } from "./components/Layout";
 import { DashboardPage } from "./pages/DashboardPage";
 import { DocumentsPage } from "./pages/DocumentsPage";
+import { GraphPage } from "./pages/GraphPage";
 import { QueryPage } from "./pages/QueryPage";
 import { MembersPage } from "./pages/MembersPage";
 import { SettingsPage } from "./pages/SettingsPage";
@@ -124,6 +125,10 @@ export function App() {
         <Route
           path="query"
           element={<QueryPage selectedSpace={selectedSpace} token={token} />}
+        />
+        <Route
+          path="graph"
+          element={<GraphPage selectedSpace={selectedSpace} token={token} />}
         />
         <Route
           path="members"

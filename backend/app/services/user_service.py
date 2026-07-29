@@ -7,6 +7,7 @@ from sqlalchemy import select
 
 from app.db.models import User, UserRole, UserStatus
 from app.db.postgres import session_scope
+from app.services.graph_service import delete_user_node, sync_user_node
 
 
 def list_users(current_user_id: UUID, current_user_role: str) -> list[dict]:
@@ -132,6 +133,13 @@ def create_user(current_user_role: str, username: str, password: str, role: str 
         )
         session.add(user)
         session.flush()
+        sync_user_node(
+            user_id=user.id,
+            username=user.username,
+            role=user.role.value,
+            status=user.status.value,
+            created_at=user.created_at,
+        )
         
         # 自动添加到共享空间
         _add_user_to_shared_spaces(session, user.id)
@@ -197,6 +205,8 @@ def delete_user(user_id: UUID, current_user_id: UUID, current_user_role: str) ->
             text("DELETE FROM public.users WHERE id = :user_id"),
             {"user_id": str(user_id)}
         )
+
+    delete_user_node(user_id)
     
     return {
         "deleted_user": username,

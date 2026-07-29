@@ -8,6 +8,7 @@ from uuid import UUID
 
 import bcrypt
 import jwt
+from fastapi import HTTPException
 
 from app.core.settings import Settings, get_settings
 
@@ -43,5 +44,10 @@ def create_access_token(user_id: UUID, settings: Settings | None = None) -> str:
 
 def decode_access_token(token: str, settings: Settings | None = None) -> UUID:
     active_settings = settings or get_settings()
-    payload = jwt.decode(token, active_settings.jwt_secret, algorithms=[active_settings.jwt_algorithm])
+    try:
+        payload = jwt.decode(token, active_settings.jwt_secret, algorithms=[active_settings.jwt_algorithm])
+    except jwt.ExpiredSignatureError as exc:
+        raise HTTPException(status_code=401, detail="Token expired") from exc
+    except jwt.PyJWTError as exc:
+        raise HTTPException(status_code=401, detail="Invalid token") from exc
     return UUID(payload["sub"])

@@ -40,6 +40,22 @@ class Settings(BaseSettings):
     reranker_model: str = Field(default="qwen3-rerank", alias="RERANKER_MODEL")
     reranker_top_n: int = Field(default=10, alias="RERANKER_TOP_N")
     reranker_timeout_seconds: int = 60
+    graph_api_url: str = Field(
+        default="https://dashscope.aliyuncs.com/compatible-mode/v1",
+        alias="GRAPH_API_URL",
+    )
+    graph_api_key: str = Field(default="", alias="GRAPH_API_KEY")
+    graph_model: str = Field(default="qwen-plus", alias="GRAPH_MODEL")
+    graph_timeout_seconds: int = 60
+    graph_max_entities_per_chunk: int = 10
+    graph_entity_types: str = Field(
+        default="Requirement,Module,Feature,TestScenario,Actor,Constraint,BusinessRule,Risk,Priority,DataEntity,Interface,Process,Technology,Product,Project,Organization,Person,System,Component,Function,IP_Address,Domain,Vulnerability,Concept,Time,Location,Event,Device,Service,Network,Operation,Document,Field,Software",
+        alias="GRAPH_ENTITY_TYPES",
+    )
+    graph_relation_types: str = Field(
+        default="BELONGS_TO,DEPENDS_ON,DERIVES_FROM,EXTENDS,IMPLEMENTS,TESTS,COVERS,RELATES_TO,TRIGGERS,FLOWS_TO,CONTRADICTS,HAS_PRIORITY,PART_OF,USES,CONTAINS,INCLUDES,SUPPORTS,ASSIGNS_TO,VALIDATES,VERIFIES,LOCATED_IN,WORKS_WITH,IS_A,HAS,PROVIDES,ENABLES,MANAGES,MONITORS,ATTACKS,TARGETS",
+        alias="GRAPH_RELATION_TYPES",
+    )
 
     redis_host: str = Field(default="10.50.1.72", alias="REDIS_HOST")
     redis_port: int = Field(default=6379, alias="REDIS_PORT")
@@ -63,6 +79,10 @@ class Settings(BaseSettings):
     # Admin配置
     admin_username: str = Field(default="", alias="ADMIN_USERNAME")
     admin_password: str = Field(default="", alias="ADMIN_PASSWORD")
+    
+    # 日志配置
+    log_dir: str = Field(default="logs", alias="LOG_DIR")
+    log_level: str = Field(default="INFO", alias="LOG_LEVEL")
 
 
 @lru_cache

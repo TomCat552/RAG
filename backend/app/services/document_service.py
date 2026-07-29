@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import shutil
 from pathlib import Path
 from uuid import UUID
@@ -9,9 +10,18 @@ from sqlalchemy import delete, insert, select
 
 from app.core.settings import get_settings
 from app.db.redis import delete_document_progress, enqueue_document_task, get_document_progress, set_document_progress
-from app.db.models import Document, DocumentStatus
+from app.db.models import Document, DocumentGraphEntity, DocumentGraphRelation, DocumentStatus, GraphExtractionStatus
 from app.db.postgres import build_tenant_metadata, session_scope
 from app.services.embedding_service import embed_texts
+from app.services.graph_service import (
+    delete_document_node,
+    ensure_graph_job_in_session,
+    sync_document_graph,
+    sync_document_node,
+    update_graph_job,
+)
+
+logger = logging.getLogger(__name__)
 from app.services.mineru_service import parse_file as parse_with_mineru
 from app.services.mineru_service import should_use_mineru
 
@@ -111,6 +121,17 @@ def store_document(space_id: UUID, schema_name: str, uploaded_by: UUID, file: Up
         )
         session.add(document)
         session.flush()
+        sync_document_node(
+            document_id=document.id,
+            space_id=document.space_id,
+            uploaded_by=document.uploaded_by,
+            filename=document.filename,
+            file_path=document.file_path,
+            chunk_count=document.chunk_count,
+            status=document.status.value,
+            created_at=document.created_at,
+        )
+        ensure_graph_job_in_session(session, document.id, document.space_id)
         document_id = document.id
         max_attempts = get_settings().document_task_max_retries + 1
         set_document_progress(
@@ -136,6 +157,7 @@ def store_document(space_id: UUID, schema_name: str, uploaded_by: UUID, file: Up
             "attempt": 1,
         }
     )
+    update_graph_job(document_id=document_id, space_id=space_id, status=GraphExtractionStatus.PENDING, error_message=None)
     return result
 
 
@@ -144,6 +166,7 @@ def process_document_task(document_id: UUID, space_id: UUID, schema_name: str, f
     settings = get_settings()
     progress = get_document_progress(str(document_id))
     max_attempts = progress["max_attempts"] if progress else settings.document_task_max_retries + 1
+    update_graph_job(document_id=document_id, space_id=space_id, status=GraphExtractionStatus.PROCESSING, error_message=None)
 
     set_document_progress(
         str(document_id),
@@ -218,6 +241,49 @@ def process_document_task(document_id: UUID, space_id: UUID, schema_name: str, f
         )
         document.chunk_count = len(chunks)
         document.status = DocumentStatus.COMPLETED
+        sync_document_node(
+            document_id=document.id,
+            space_id=document.space_id,
+            uploaded_by=document.uploaded_by,
+            filename=document.filename,
+            file_path=document.file_path,
+            chunk_count=document.chunk_count,
+            status=document.status.value,
+            created_at=document.created_at,
+        )
+
+    set_document_progress(
+        str(document_id),
+        {
+            "stage": "GRAPH_SYNC",
+            "attempt": progress["attempt"] if progress else 1,
+            "max_attempts": max_attempts,
+            "message": "知识图谱抽取中",
+            "last_error": None,
+        },
+    )
+    graph_stats = sync_document_graph(
+        document_id=document_id,
+        space_id=space_id,
+        filename=filename,
+        chunks=[
+            {
+                "content": chunk,
+                "chunk_index": index,
+            }
+            for index, chunk in enumerate(chunks)
+        ],
+    )
+    update_graph_job(
+        document_id=document_id,
+        space_id=space_id,
+        status=GraphExtractionStatus.COMPLETED,
+        chunk_count=graph_stats["chunk_count"],
+        entity_count=graph_stats["entity_count"],
+        relation_count=graph_stats["relation_count"],
+        aliases_merged=graph_stats["aliases_merged"],
+        error_message=None,
+    )
     
     # 处理文档中的图片（上传到图床）
     from app.services.lsky_service import process_document_images
@@ -232,11 +298,11 @@ def process_document_task(document_id: UUID, space_id: UUID, schema_name: str, f
         else:
             image_base_dir = Path(settings.upload_dir) / str(space_id)
         
-        print(f"[Document Processing] Image base directory: {image_base_dir}")
+        logger.info("[Document Processing] Image base directory: %s", image_base_dir)
         process_document_images(document_id, schema_name, text, image_base_dir, space_id)
     except Exception as e:
         # 图片处理失败不影响文档状态
-        print(f"Warning: Failed to process document images: {e}")
+        logger.warning("Failed to process document images: %s", e)
         import traceback
         traceback.print_exc()
     
@@ -259,6 +325,71 @@ def mark_document_failed(document_id: UUID, space_id: UUID) -> None:
         )
         if document:
             document.status = DocumentStatus.FAILED
+            sync_document_node(
+                document_id=document.id,
+                space_id=document.space_id,
+                uploaded_by=document.uploaded_by,
+                filename=document.filename,
+                file_path=document.file_path,
+                chunk_count=document.chunk_count,
+                status=document.status.value,
+                created_at=document.created_at,
+            )
+            update_graph_job(
+                document_id=document.id,
+                space_id=document.space_id,
+                status=GraphExtractionStatus.FAILED,
+                error_message="Document processing failed before graph extraction completed",
+            )
+
+
+def get_document_stats(space_id: UUID) -> dict:
+    """获取文档统计数据"""
+    with session_scope() as session:
+        from sqlalchemy import func
+        
+        # 总文档数
+        total = session.scalar(
+            select(func.count()).where(Document.space_id == space_id)
+        )
+        
+        # 各状态文档数
+        completed = session.scalar(
+            select(func.count()).where(
+                Document.space_id == space_id,
+                Document.status == DocumentStatus.COMPLETED
+            )
+        )
+        
+        processing = session.scalar(
+            select(func.count()).where(
+                Document.space_id == space_id,
+                Document.status == DocumentStatus.PROCESSING
+            )
+        )
+        
+        failed = session.scalar(
+            select(func.count()).where(
+                Document.space_id == space_id,
+                Document.status == DocumentStatus.FAILED
+            )
+        )
+        
+        # 总 chunk 数
+        total_chunks = session.scalar(
+            select(func.sum(Document.chunk_count)).where(
+                Document.space_id == space_id,
+                Document.status == DocumentStatus.COMPLETED
+            )
+        ) or 0
+        
+        return {
+            "total": total,
+            "completed": completed,
+            "processing": processing,
+            "failed": failed,
+            "total_chunks": total_chunks,
+        }
 
 
 def list_documents(space_id: UUID, page: int = 1, page_size: int = 20, keyword: str | None = None) -> dict:
@@ -328,7 +459,7 @@ def delete_document(space_id: UUID, schema_name: str, document_id: UUID) -> None
     try:
         delete_document_images(document_id)
     except Exception as e:
-        print(f"Warning: Failed to delete document images from Lsky: {e}")
+        logger.warning("Failed to delete document images from Lsky: %s", e)
     
     with session_scope() as session:
         # 查找文档
@@ -342,8 +473,13 @@ def delete_document(space_id: UUID, schema_name: str, document_id: UUID) -> None
         session.execute(
             delete(chunks_table).where(chunks_table.c.document_id == document_id)
         )
+
+        # 删除 PG 中的图谱映射数据
+        session.execute(delete(DocumentGraphRelation).where(DocumentGraphRelation.document_id == document_id))
+        session.execute(delete(DocumentGraphEntity).where(DocumentGraphEntity.document_id == document_id))
         
         # 删除文档记录（会级联删除 document_images 表中的关联记录）
+        delete_document_node(document_id)
         session.delete(document)
         
         # 删除上传的文件
@@ -352,7 +488,7 @@ def delete_document(space_id: UUID, schema_name: str, document_id: UUID) -> None
             try:
                 file_path.unlink()
             except Exception as e:
-                print(f"Warning: Failed to delete file {file_path}: {e}")
+                logger.warning("Failed to delete file %s: %s", file_path, e)
         
         # 清理 Redis 中的进度信息
         delete_document_progress(str(document_id))
@@ -368,7 +504,7 @@ def batch_delete_documents(space_id: UUID, schema_name: str, document_ids: list[
             delete_document(space_id, schema_name, doc_id)
             deleted_count += 1
         except Exception as e:
-            print(f"Warning: Failed to delete document {doc_id}: {e}")
+            logger.warning("Failed to delete document %s: %s", doc_id, e)
             failed_ids.append(str(doc_id))
     
     return {

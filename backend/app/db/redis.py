@@ -1,28 +1,44 @@
 from __future__ import annotations
 
 import json
+import logging
 
 import redis
 
 from app.core.settings import get_settings
 
+logger = logging.getLogger(__name__)
+
 
 DOCUMENT_QUEUE_KEY = "lightrag:document_tasks"
 DOCUMENT_PROGRESS_KEY_PREFIX = "lightrag:document_progress:"
 
+# 全局连接池
+_redis_pool: redis.ConnectionPool | None = None
+
+
+def _get_redis_pool() -> redis.ConnectionPool:
+    """获取 Redis 连接池（单例）"""
+    global _redis_pool
+    if _redis_pool is None:
+        settings = get_settings()
+        _redis_pool = redis.ConnectionPool(
+            host=settings.redis_host,
+            port=settings.redis_port,
+            db=settings.redis_db,
+            password=settings.redis_password,
+            decode_responses=True,
+            socket_connect_timeout=5,
+            socket_timeout=30,
+            retry_on_timeout=True,
+            max_connections=20,
+        )
+    return _redis_pool
+
 
 def get_redis_client() -> redis.Redis:
-    settings = get_settings()
-    return redis.Redis(
-        host=settings.redis_host,
-        port=settings.redis_port,
-        db=settings.redis_db,
-        password=settings.redis_password,
-        decode_responses=True,
-        socket_connect_timeout=5,
-        socket_timeout=30,
-        retry_on_timeout=True,
-    )
+    """获取 Redis 客户端（使用连接池）"""
+    return redis.Redis(connection_pool=_get_redis_pool())
 
 
 def ping_redis() -> None:
@@ -43,7 +59,7 @@ def pop_document_task(timeout_seconds: int = 5) -> dict | None:
     except redis.exceptions.TimeoutError:
         return None
     except Exception as e:
-        print(f"Redis error: {e}")
+        logger.error("Redis error: %s", e)
         return None
 
 

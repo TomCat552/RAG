@@ -123,6 +123,7 @@ services:
       - "${BACKEND_PORT:-8001}:8000"
     volumes:
       - storage_data:/app/storage
+      - backend_logs:/app/logs
     depends_on:
       postgres:
         condition: service_healthy
@@ -183,6 +184,7 @@ services:
       MINERU_LANGUAGE: ${MINERU_LANGUAGE:-ch}
     volumes:
       - storage_data:/app/storage
+      - backend_logs:/app/logs
     depends_on:
       postgres:
         condition: service_healthy
@@ -212,3 +214,4 @@ volumes:
   neo4j_logs:
   lsky_data:
   storage_data:
+  backend_logs:

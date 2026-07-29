@@ -132,3 +132,81 @@ class SystemConfig(Base):
     config_value: Mapped[str | None] = mapped_column(Text, nullable=True)
     description: Mapped[str | None] = mapped_column(String(500), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=False), default=lambda: datetime.now(UTC).replace(tzinfo=None), nullable=False)
+
+
+class GraphExtractionStatus(str, Enum):
+    PENDING = "PENDING"
+    PROCESSING = "PROCESSING"
+    COMPLETED = "COMPLETED"
+    FAILED = "FAILED"
+
+
+class GraphExtractionJob(Base):
+    __tablename__ = "graph_extraction_jobs"
+    __table_args__ = {"schema": "public"}
+
+    id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
+    document_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("public.documents.id", ondelete="CASCADE"), unique=True, nullable=False)
+    space_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("public.spaces.id", ondelete="CASCADE"), nullable=False)
+    status: Mapped[GraphExtractionStatus] = mapped_column(
+        SqlEnum(GraphExtractionStatus, name="graphextractionstatus", native_enum=True, create_constraint=False),
+        default=GraphExtractionStatus.PENDING,
+        nullable=False,
+    )
+    model: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    chunk_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    entity_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    relation_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    aliases_merged: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=False), default=lambda: datetime.now(UTC).replace(tzinfo=None), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=False),
+        default=lambda: datetime.now(UTC).replace(tzinfo=None),
+        onupdate=lambda: datetime.now(UTC).replace(tzinfo=None),
+        nullable=False,
+    )
+
+
+class DocumentGraphEntity(Base):
+    __tablename__ = "document_graph_entities"
+    __table_args__ = (
+        UniqueConstraint("document_id", "entity_id", name="uq_document_graph_entities_document_entity"),
+        {"schema": "public"},
+    )
+
+    id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
+    document_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("public.documents.id", ondelete="CASCADE"), nullable=False)
+    space_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("public.spaces.id", ondelete="CASCADE"), nullable=False)
+    entity_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    entity_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    entity_type: Mapped[str] = mapped_column(String(100), nullable=False)
+    mention_count: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=False), default=lambda: datetime.now(UTC).replace(tzinfo=None), nullable=False)
+
+
+class DocumentGraphRelation(Base):
+    __tablename__ = "document_graph_relations"
+    __table_args__ = (
+        UniqueConstraint(
+            "document_id",
+            "chunk_index",
+            "source_entity_id",
+            "target_entity_id",
+            "relation_type",
+            name="uq_document_graph_relations_relation",
+        ),
+        {"schema": "public"},
+    )
+
+    id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
+    document_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("public.documents.id", ondelete="CASCADE"), nullable=False)
+    space_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("public.spaces.id", ondelete="CASCADE"), nullable=False)
+    chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    source_entity_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    source_entity_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    target_entity_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    target_entity_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    relation_type: Mapped[str] = mapped_column(String(100), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=False), default=lambda: datetime.now(UTC).replace(tzinfo=None), nullable=False)

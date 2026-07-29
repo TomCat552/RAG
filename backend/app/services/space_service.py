@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+import logging
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
 from sqlalchemy import select, or_, text
 
-from app.db.models import Space, SpaceMember, SpaceStatus, User, UserStatus, Document
+from app.db.models import Document, DocumentGraphEntity, DocumentGraphRelation, Space, SpaceMember, SpaceStatus, User, UserRole, UserStatus
 from app.db.postgres import create_tenant_schema_with_connection, engine, session_scope
+from app.services.graph_service import delete_membership, delete_space_node, sync_membership, sync_space_node
+
+logger = logging.getLogger(__name__)
 
 
 def build_schema_name(space_id: UUID, is_shared: bool = False) -> str:
@@ -31,6 +35,22 @@ def create_space(owner_id: UUID, name: str, is_shared: bool = False) -> dict:
         session.add(member)
         session.flush()
         create_tenant_schema_with_connection(session.connection(), schema_name)
+        sync_space_node(
+            space_id=space.id,
+            name=space.name,
+            owner_id=space.owner_id,
+            schema_name=space.schema_name,
+            is_shared=space.is_shared,
+            status=space.status.value,
+            created_at=space.created_at,
+        )
+        sync_membership(
+            user_id=member.user_id,
+            space_id=member.space_id,
+            role=member.role,
+            status=member.status,
+            assigned_at=member.assigned_at,
+        )
         result = {
             "id": space.id,
             "name": space.name,
@@ -223,6 +243,13 @@ def add_member_by_username(space_id: UUID, username: str, role: str) -> dict:
             member = SpaceMember(user_id=user.id, space_id=space_id, role=normalized_role, status="ACTIVE")
             session.add(member)
         session.flush()
+        sync_membership(
+            user_id=member.user_id,
+            space_id=member.space_id,
+            role=member.role,
+            status=member.status,
+            assigned_at=member.assigned_at,
+        )
         return {
             "user_id": str(user.id),
             "username": user.username,
@@ -255,6 +282,13 @@ def update_member_role(space_id: UUID, user_id: UUID, new_role: str) -> dict:
 
         member.role = normalized_role
         session.flush()
+        sync_membership(
+            user_id=member.user_id,
+            space_id=member.space_id,
+            role=member.role,
+            status=member.status,
+            assigned_at=member.assigned_at,
+        )
 
         # 获取用户名
         user = session.scalar(select(User).where(User.id == user_id))
@@ -285,6 +319,7 @@ def remove_member(space_id: UUID, user_id: UUID) -> None:
         if not member:
             raise HTTPException(status_code=404, detail="Member not found")
 
+        delete_membership(user_id, space_id)
         session.delete(member)
 
 
@@ -297,17 +332,22 @@ def delete_space(space_id: UUID, user_id: UUID) -> None:
         )
         if not space:
             raise HTTPException(status_code=404, detail="Space not found")
+
+        user = session.scalar(select(User).where(User.id == user_id))
+        is_superadmin = user and user.role == UserRole.SUPER_ADMIN
         
-        # 检查权限：必须是空间所有者或 ADMIN 角色
-        member = session.scalar(
-            select(SpaceMember).where(
-                SpaceMember.space_id == space_id,
-                SpaceMember.user_id == user_id,
-                SpaceMember.role == "ADMIN",
-                SpaceMember.status == "ACTIVE",
+        # 检查权限：超级管理员、空间所有者或 ADMIN 角色
+        member = None
+        if not is_superadmin:
+            member = session.scalar(
+                select(SpaceMember).where(
+                    SpaceMember.space_id == space_id,
+                    SpaceMember.user_id == user_id,
+                    SpaceMember.role == "ADMIN",
+                    SpaceMember.status == "ACTIVE",
+                )
             )
-        )
-        if not member and space.owner_id != user_id:
+        if not is_superadmin and not member and space.owner_id != user_id:
             raise HTTPException(status_code=403, detail="Only admin can delete space")
         
         schema_name = space.schema_name
@@ -318,9 +358,17 @@ def delete_space(space_id: UUID, user_id: UUID) -> None:
                 conn.execute(text(f'DROP SCHEMA IF EXISTS "{schema_name}" CASCADE'))
                 conn.commit()
         except Exception as e:
-            print(f"Warning: Failed to drop schema {schema_name}: {e}")
+            logger.warning("Failed to drop schema %s: %s", schema_name, e)
         
         # 删除文档记录
+        session.execute(
+            text("DELETE FROM public.document_graph_relations WHERE space_id = :space_id"),
+            {"space_id": str(space_id)}
+        )
+        session.execute(
+            text("DELETE FROM public.document_graph_entities WHERE space_id = :space_id"),
+            {"space_id": str(space_id)}
+        )
         session.execute(
             text("DELETE FROM public.documents WHERE space_id = :space_id"),
             {"space_id": str(space_id)}
@@ -331,6 +379,8 @@ def delete_space(space_id: UUID, user_id: UUID) -> None:
             text("DELETE FROM public.space_members WHERE space_id = :space_id"),
             {"space_id": str(space_id)}
         )
+
+        delete_space_node(space_id)
         
         # 删除空间记录
         session.delete(space)

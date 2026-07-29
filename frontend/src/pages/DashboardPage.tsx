@@ -11,18 +11,36 @@ type DashboardPageProps = {
 
 export function DashboardPage({ selectedSpace, token }: DashboardPageProps) {
   const [documents, setDocuments] = useState<DocumentResult[]>([]);
+  const [stats, setStats] = useState({
+    total: 0,
+    completed: 0,
+    processing: 0,
+    failed: 0,
+    total_chunks: 0,
+  });
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
     if (!selectedSpace) {
       setDocuments([]);
+      setStats({ total: 0, completed: 0, processing: 0, failed: 0, total_chunks: 0 });
       return;
     }
 
     setLoading(true);
-    api.listDocuments(token, selectedSpace.id)
-      .then(result => setDocuments(result.items))
-      .catch(() => setDocuments([]))
+    // 同时获取统计数据和最近文档列表
+    Promise.all([
+      api.getDocumentStats(token, selectedSpace.id),
+      api.listDocuments(token, selectedSpace.id, 1, 5), // 只获取最近5条
+    ])
+      .then(([statsData, docsData]) => {
+        setStats(statsData);
+        setDocuments(docsData.items);
+      })
+      .catch(() => {
+        setDocuments([]);
+        setStats({ total: 0, completed: 0, processing: 0, failed: 0, total_chunks: 0 });
+      })
       .finally(() => setLoading(false));
   }, [selectedSpace, token]);
 
@@ -39,14 +57,6 @@ export function DashboardPage({ selectedSpace, token }: DashboardPageProps) {
       </div>
     );
   }
-
-  const stats = {
-    total: documents.length,
-    completed: documents.filter(d => d.status === "COMPLETED").length,
-    processing: documents.filter(d => d.status === "PROCESSING").length,
-    failed: documents.filter(d => d.status === "FAILED").length,
-    totalChunks: documents.reduce((sum, d) => sum + d.chunk_count, 0),
-  };
 
   return (
     <div className="space-y-6">
@@ -97,7 +107,7 @@ export function DashboardPage({ selectedSpace, token }: DashboardPageProps) {
             </div>
           </CardHeader>
           <CardContent>
-            <div className="text-3xl font-bold text-purple-600">{stats.totalChunks}</div>
+            <div className="text-3xl font-bold text-purple-600">{stats.total_chunks}</div>
           </CardContent>
         </Card>
       </div>

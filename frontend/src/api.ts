@@ -1,4 +1,4 @@
-import type { DocumentListResponse, DocumentPreview, DocumentResult, Member, QueryHit, Space, SystemConfig, User } from "./types";
+import type { DocumentListResponse, DocumentPreview, DocumentResult, GraphEntityDetail, GraphJob, GraphOverview, Member, QueryHit, Space, SystemConfig, User } from "./types";
 
 const API_BASE = (import.meta.env.VITE_API_BASE as string | undefined) ?? "/api/v1";
 
@@ -70,6 +70,15 @@ export const api = {
       token,
       body: formData,
     });
+  },
+  getDocumentStats(token: string, spaceId: string) {
+    return request<{
+      total: number;
+      completed: number;
+      processing: number;
+      failed: number;
+      total_chunks: number;
+    }>(`/spaces/${spaceId}/documents/stats`, { token });
   },
   listDocuments(token: string, spaceId: string, page: number = 1, pageSize: number = 20, keyword?: string) {
     const params = new URLSearchParams({
@@ -147,6 +156,35 @@ export const api = {
   deleteConfig(token: string, configKey: string) {
     return request<void>(`/system/configs/${configKey}`, {
       method: "DELETE",
+      token,
+    });
+  },
+  syncGraph(token: string) {
+    return request<{
+      synced_users: number;
+      synced_spaces: number;
+      synced_memberships: number;
+      synced_documents: number;
+      synced_chunks: number;
+      synced_entities: number;
+      synced_relations: number;
+    }>("/graph/sync", {
+      method: "POST",
+      token,
+    });
+  },
+  getSpaceGraph(token: string, spaceId: string, limit: number = 20) {
+    return request<GraphOverview>(`/graph/spaces/${spaceId}?limit=${limit}`, { token });
+  },
+  listGraphJobs(token: string, spaceId: string) {
+    return request<GraphJob[]>(`/graph/spaces/${spaceId}/jobs`, { token });
+  },
+  getEntityGraphDetail(token: string, spaceId: string, entityId: string, limit: number = 20) {
+    return request<GraphEntityDetail>(`/graph/spaces/${spaceId}/entities/${entityId}?limit=${limit}`, { token });
+  },
+  normalizeSpaceGraph(token: string, spaceId: string) {
+    return request<{ merged_groups: number; affected_entities: number }>(`/graph/spaces/${spaceId}/normalize`, {
+      method: "POST",
       token,
     });
   },

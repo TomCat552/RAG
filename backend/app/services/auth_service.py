@@ -9,6 +9,7 @@ from app.core.security import create_access_token, hash_password, verify_passwor
 from app.db.models import User, UserRole, UserStatus
 from app.db.postgres import session_scope
 from app.schemas.auth import LoginRequest, RegisterRequest
+from app.services.graph_service import sync_user_node
 
 
 def register_user(payload: RegisterRequest) -> dict:
@@ -28,6 +29,13 @@ def register_user(payload: RegisterRequest) -> dict:
         # 自动添加到共享空间
         from app.services.user_service import _add_user_to_shared_spaces
         _add_user_to_shared_spaces(session, user.id)
+        sync_user_node(
+            user_id=user.id,
+            username=user.username,
+            role=user.role.value,
+            status=user.status.value,
+            created_at=user.created_at,
+        )
         
         return {
             "id": user.id,
