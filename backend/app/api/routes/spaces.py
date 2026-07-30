@@ -5,11 +5,11 @@ from uuid import UUID
 
 from app.api.deps import CurrentUser
 from app.api.space_deps import SpaceAccess, SpaceAdminAccess, SpaceMemberAccess, SpaceWriteAccess
-from app.schemas.document import BatchDeleteRequest, DocumentListResponse, DocumentPreviewResponse, DocumentResponse, UploadDocumentResponse
+from app.schemas.document import BatchDeleteRequest, BatchUploadResponse, DocumentListResponse, DocumentPreviewResponse, DocumentResponse, UploadDocumentResponse
 from app.schemas.member import MemberCreateRequest, MemberResponse, MemberRoleUpdateRequest
 from app.schemas.query import QueryRequest, QueryResponse
 from app.schemas.space import SpaceCreateRequest, SpaceResponse
-from app.services.document_service import batch_delete_documents, delete_document, get_document_preview, get_document_stats, list_documents, store_document
+from app.services.document_service import batch_delete_documents, batch_upload_documents, delete_document, get_document_preview, get_document_stats, list_documents, store_document
 from app.services.query_service import query_space
 from app.services.space_service import add_member_by_username, create_space, delete_space, list_members, list_shared_spaces, list_spaces, remove_member, update_member_role
 
@@ -43,6 +43,12 @@ def delete_space_endpoint(space_id: UUID, user: CurrentUser) -> Response:
 def upload_document_endpoint(file: UploadFile = File(...), access: SpaceWriteAccess = ..., user: CurrentUser = ...) -> dict:
     """上传文档 - 成员和管理员可操作，只读不可"""
     return store_document(access["space_id"], access["schema_name"], user["id"], file)
+
+
+@router.post("/{space_id}/documents/batch-upload", response_model=BatchUploadResponse, status_code=201)
+def batch_upload_documents_endpoint(files: list[UploadFile] = File(...), access: SpaceWriteAccess = ..., user: CurrentUser = ...) -> dict:
+    """批量上传文档 - 成员和管理员可操作，只读不可"""
+    return batch_upload_documents(access["space_id"], access["schema_name"], user["id"], files)
 
 
 @router.get("/{space_id}/documents", response_model=DocumentListResponse)

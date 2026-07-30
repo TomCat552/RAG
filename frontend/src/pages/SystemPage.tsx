@@ -179,14 +179,14 @@ export function SystemPage({ token, user }: SystemPageProps) {
 
   const renderConfigTable = () => (
     <div className="overflow-x-auto">
-      <table className="w-full text-sm text-left">
+      <table className="w-full min-w-[980px] text-sm text-left">
         <thead className="text-xs text-muted-foreground uppercase bg-muted/50">
           <tr>
             <th className="px-6 py-4 font-medium">配置项 (Key)</th>
             <th className="px-6 py-4 font-medium">值 (Value)</th>
             <th className="px-6 py-4 font-medium">描述</th>
             <th className="px-6 py-4 font-medium">更新时间</th>
-            <th className="px-6 py-4 font-medium text-right">操作</th>
+            <th className="sticky right-0 z-10 px-6 py-4 font-medium text-right bg-muted/50">操作</th>
           </tr>
         </thead>
         <tbody className="divide-y divide-border">
@@ -213,7 +213,7 @@ export function SystemPage({ token, user }: SystemPageProps) {
               return (
                 <tr 
                   key={config.id} 
-                  className="hover:bg-muted/50 transition-colors"
+                  className="group hover:bg-muted/50 transition-colors"
                 >
                   <td className="px-6 py-4 font-mono text-xs font-medium text-primary">
                     {config.config_key}
@@ -247,7 +247,7 @@ export function SystemPage({ token, user }: SystemPageProps) {
                   <td className="px-6 py-4 text-muted-foreground text-xs">
                     {config.updated_at ? new Date(config.updated_at).toLocaleString() : "-"}
                   </td>
-                  <td className="px-6 py-4 text-right">
+                  <td className="sticky right-0 px-6 py-4 text-right bg-background group-hover:bg-muted/50">
                     {isEditing ? (
                       <div className="flex items-center justify-end gap-2">
                         <Button variant="default" size="sm" onClick={handleSave} disabled={saving} className="h-8 px-2">

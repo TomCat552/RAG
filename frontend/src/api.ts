@@ -71,6 +71,20 @@ export const api = {
       body: formData,
     });
   },
+  batchUploadDocuments(token: string, spaceId: string, files: File[]) {
+    const formData = new FormData();
+    files.forEach(file => {
+      formData.append("files", file);
+    });
+    return request<{ success_count: number; failed_count: number; failed_files: string[]; results: DocumentResult[] }>(
+      `/spaces/${spaceId}/documents/batch-upload`,
+      {
+        method: "POST",
+        token,
+        body: formData,
+      }
+    );
+  },
   getDocumentStats(token: string, spaceId: string) {
     return request<{
       total: number;

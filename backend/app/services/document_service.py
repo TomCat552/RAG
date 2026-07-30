@@ -512,3 +512,28 @@ def batch_delete_documents(space_id: UUID, schema_name: str, document_ids: list[
         "failed_count": len(failed_ids),
         "failed_ids": failed_ids,
     }
+
+
+def batch_upload_documents(space_id: UUID, schema_name: str, uploaded_by: UUID, files: list[UploadFile]) -> dict:
+    """批量上传文档"""
+    success_count = 0
+    failed_count = 0
+    failed_files = []
+    results = []
+    
+    for file in files:
+        try:
+            result = store_document(space_id, schema_name, uploaded_by, file)
+            results.append(result)
+            success_count += 1
+        except Exception as e:
+            logger.warning("Failed to upload document %s: %s", file.filename, e)
+            failed_count += 1
+            failed_files.append(file.filename or "unknown")
+    
+    return {
+        "success_count": success_count,
+        "failed_count": failed_count,
+        "failed_files": failed_files,
+        "results": results,
+    }

@@ -23,8 +23,9 @@ export function DocumentsPage({ selectedSpace, token, userRole }: DocumentsPageP
   const [pageSize] = useState(20);
   const [keyword, setKeyword] = useState("");
   const [loading, setLoading] = useState(false);
-  const [file, setFile] = useState<File | null>(null);
+  const [files, setFiles] = useState<File[]>([]);
   const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<{ current: number; total: number } | null>(null);
   const [preview, setPreview] = useState<DocumentPreview | null>(null);
   const [previewLoading, setPreviewLoading] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
@@ -72,17 +73,27 @@ export function DocumentsPage({ selectedSpace, token, userRole }: DocumentsPageP
 
   const handleUpload = async (e: FormEvent) => {
     e.preventDefault();
-    if (!selectedSpace || !file) return;
+    if (!selectedSpace || files.length === 0) return;
 
     setUploading(true);
+    setUploadProgress({ current: 0, total: files.length });
+
     try {
-      await api.uploadDocument(token, selectedSpace.id, file);
-      setFile(null);
+      const result = await api.batchUploadDocuments(token, selectedSpace.id, files);
+      
+      if (result.failed_count > 0) {
+        alert(`上传完成：${result.success_count} 个成功，${result.failed_count} 个失败\n失败文件：${result.failed_files.join(", ")}`);
+      } else {
+        alert(`成功上传 ${result.success_count} 个文件`);
+      }
+      
+      setFiles([]);
       await loadDocuments();
     } catch (err) {
       alert(err instanceof Error ? err.message : "上传失败");
     } finally {
       setUploading(false);
+      setUploadProgress(null);
     }
   };
 
@@ -208,29 +219,35 @@ export function DocumentsPage({ selectedSpace, token, userRole }: DocumentsPageP
                 <input
                   type="file"
                   id="file-input"
-                  onChange={(e) => setFile(e.target.files?.[0] || null)}
+                  multiple
+                  onChange={(e) => {
+                    const fileList = e.target.files;
+                    if (fileList) {
+                      setFiles(Array.from(fileList));
+                    }
+                  }}
                   accept=".txt,.md,.pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.png,.jpg,.jpeg"
                   className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
                 />
-                <div className={`flex items-center justify-center h-12 px-4 rounded-md border-2 border-dashed transition-colors ${file ? 'border-primary bg-primary/5 text-primary' : 'border-input hover:border-primary/50 text-muted-foreground'}`}>
-                  {file ? (
+                <div className={`flex items-center justify-center h-12 px-4 rounded-md border-2 border-dashed transition-colors ${files.length > 0 ? 'border-primary bg-primary/5 text-primary' : 'border-input hover:border-primary/50 text-muted-foreground'}`}>
+                  {files.length > 0 ? (
                     <span className="flex items-center gap-2 font-medium">
                       <FileText className="w-4 h-4" />
-                      {file.name}
+                      已选择 {files.length} 个文件
                     </span>
                   ) : (
                     <span className="flex items-center gap-2">
                       <Upload className="w-4 h-4" />
-                      点击选择或拖拽文件到此处
+                      点击选择或拖拽文件到此处（支持多选）
                     </span>
                   )}
                 </div>
               </div>
-              <Button type="submit" disabled={!file || uploading} className="h-12 px-8">
+              <Button type="submit" disabled={files.length === 0 || uploading} className="h-12 px-8">
                 {uploading ? (
                   <>
                     <RefreshCw className="w-4 h-4 mr-2 animate-spin" />
-                    上传中...
+                    {uploadProgress ? `上传中 ${uploadProgress.current}/${uploadProgress.total}` : "上传中..."}
                   </>
                 ) : (
                   <>
@@ -240,6 +257,23 @@ export function DocumentsPage({ selectedSpace, token, userRole }: DocumentsPageP
                 )}
               </Button>
             </form>
+            {files.length > 0 && !uploading && (
+              <div className="mt-3 flex flex-wrap gap-2">
+                {files.map((f, index) => (
+                  <span key={index} className="inline-flex items-center gap-1 text-xs bg-primary/10 text-primary px-2 py-1 rounded">
+                    <FileText className="w-3 h-3" />
+                    {f.name}
+                    <button
+                      type="button"
+                      onClick={() => setFiles(prev => prev.filter((_, i) => i !== index))}
+                      className="ml-1 hover:text-destructive"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
           </CardContent>
         </Card>
       )}

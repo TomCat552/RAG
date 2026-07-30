@@ -186,6 +186,17 @@ def init_system_configs() -> None:
             "value": settings.mineru_language,
             "desc": "MinerU 文档语言"
         },
+        # 图床配置
+        {
+            "key": "LSKY_API_URL",
+            "value": settings.lsky_api_url,
+            "desc": "Lsky Pro API 地址"
+        },
+        {
+            "key": "LSKY_API_TOKEN",
+            "value": settings.lsky_api_token,
+            "desc": "Lsky Pro API Token"
+        },
         # Reranker 超时配置
         {
             "key": "RERANKER_TIMEOUT_SECONDS",
@@ -258,12 +269,12 @@ def init_system_configs() -> None:
         {
             "key": "GRAPH_ENTITY_TYPES",
             "value": settings.graph_entity_types,
-            "desc": "实体类型列表（逗号分隔）- 针对需求场景: Requirement,Module,Feature,TestScenario,Actor,Constraint,BusinessRule,Risk,Priority,DataEntity,Interface,Process"
+            "desc": "实体类型列表（逗号分隔）"
         },
         {
             "key": "GRAPH_RELATION_TYPES",
             "value": settings.graph_relation_types,
-            "desc": "关系类型列表（逗号分隔）- 针对需求场景: BELONGS_TO,DEPENDS_ON,DERIVES_FROM,EXTENDS,IMPLEMENTS,TESTS,COVERS,RELATES_TO,TRIGGERS,FLOWS_TO,CONTRADICTS,HAS_PRIORITY"
+            "desc": "关系类型列表（逗号分隔）"
         },
     ]
     

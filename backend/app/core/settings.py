@@ -71,6 +71,8 @@ class Settings(BaseSettings):
     mineru_api_key: str = Field(default="", alias="MINERU_API_KEY")
     mineru_model_version: str = Field(default="vlm", alias="MINERU_MODEL_VERSION")
     mineru_language: str = Field(default="ch", alias="MINERU_LANGUAGE")
+    lsky_api_url: str = Field(default="http://10.50.1.72:8089/api/v1", alias="LSKY_API_URL")
+    lsky_api_token: str = Field(default="", alias="LSKY_API_TOKEN")
     mineru_poll_interval_seconds: float = 2.0
     mineru_poll_timeout_seconds: int = 300
     worker_poll_timeout_seconds: int = 5

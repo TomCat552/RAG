@@ -36,3 +36,10 @@ class DocumentListResponse(BaseModel):
 
 class BatchDeleteRequest(BaseModel):
     document_ids: list[UUID] = Field(min_length=1, max_length=100)
+
+
+class BatchUploadResponse(BaseModel):
+    success_count: int
+    failed_count: int
+    failed_files: list[str]
+    results: list[DocumentResponse]
