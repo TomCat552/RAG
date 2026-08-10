@@ -202,4 +202,13 @@ export const api = {
       token,
     });
   },
+  resyncDocumentGraph(token: string, spaceId: string, documentId: string) {
+    return request<{ document_id: string; filename: string; success: boolean; chunk_count: number; entity_count: number; relation_count: number; error_message: string | null }>(
+      `/graph/spaces/${spaceId}/documents/${documentId}/resync`,
+      {
+        method: "POST",
+        token,
+      }
+    );
+  },
 };

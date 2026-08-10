@@ -80,6 +80,8 @@ npm run dev
 | EMBEDDING_API_KEY | DashScope Embedding 密钥 | 是 |
 | RERANKER_API_KEY | DashScope Reranker 密钥 | 是 |
 | MINERU_API_KEY | MinerU 文档解析密钥 | 是 |
+| GRAPH_API_KEY | 知识图谱 LLM 密钥 | 是 |
+| GRAPH_MODEL | 知识图谱 LLM 模型（如 qwen-plus） | 是 |
 | ADMIN_USERNAME | 管理员用户名 | 否（默认 admin） |
 | ADMIN_PASSWORD | 管理员密码 | 是 |
 | JWT_SECRET | JWT 认证密钥 | 是 |

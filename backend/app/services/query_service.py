@@ -48,6 +48,18 @@ def query_space(schema_name: str, question: str, top_k: int) -> list[dict]:
         top_n=min(top_k, len(candidates)),
     )
 
+    if rerank_results is None:
+        return [
+            {
+                "document_id": item["document_id"],
+                "filename": item["filename"],
+                "chunk_index": item["chunk_index"],
+                "content": item["content"],
+                "score": item["vector_score"],
+            }
+            for item in candidates[:top_k]
+        ]
+
     ranked_hits: list[dict] = []
     for item in rerank_results:
         index = item.get("index")

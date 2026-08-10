@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import logging
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import UTC, datetime
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from fastapi import HTTPException
-from sqlalchemy import delete
-from sqlalchemy import select
+from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
 from app.db.models import (
@@ -302,6 +303,35 @@ def sync_document_node(
         )
 
 
+def _extract_with_retry(chunk_content: str, max_retries: int = 3) -> object:
+    """带重试的图谱抽取，处理限流等临时错误"""
+    from app.services.graph_extraction_service import extract_chunk_graph
+
+    last_exc = None
+    for attempt in range(max_retries):
+        try:
+            return extract_chunk_graph(chunk_content)
+        except Exception as exc:
+            last_exc = exc
+            if attempt < max_retries - 1:
+                wait = 2 ** attempt
+                logger.warning("[Graph Extract] Attempt %d failed, retrying in %ds: %s", attempt + 1, wait, exc)
+                time.sleep(wait)
+    raise last_exc  # type: ignore[misc]
+
+
+def _get_graph_concurrency() -> int:
+    from app.services.config_service import get_config
+
+    value = get_config("GRAPH_CONCURRENCY")
+    if value:
+        try:
+            return max(1, int(value))
+        except ValueError:
+            pass
+    return 5
+
+
 def sync_document_graph(*, document_id: UUID, space_id: UUID, filename: str, chunks: list[dict]) -> dict:
     driver = get_driver()
     entity_counter = 0
@@ -309,155 +339,175 @@ def sync_document_graph(*, document_id: UUID, space_id: UUID, filename: str, chu
     alias_merges = 0
     entity_mentions: dict[str, dict] = {}
     relation_rows: list[dict] = []
-    
-    logger.info("[Graph Sync] Starting graph sync for document %s, chunks: %d", document_id, len(chunks))
-    
+
+    concurrency = _get_graph_concurrency()
+    logger.info("[Graph Sync] Starting graph sync for document %s, chunks: %d, concurrency: %d", document_id, len(chunks), concurrency)
+
+    # Phase 1: 并发抽取所有 chunk 的图谱
+    extractions: dict[int, object] = {}
+    with ThreadPoolExecutor(max_workers=concurrency) as executor:
+        future_to_index = {
+            executor.submit(_extract_with_retry, chunk["content"]): int(chunk["chunk_index"])
+            for chunk in chunks
+        }
+        for future in as_completed(future_to_index):
+            chunk_index = future_to_index[future]
+            try:
+                extractions[chunk_index] = future.result()
+            except Exception as exc:
+                logger.warning("[Graph Sync] Chunk %d extraction failed permanently: %s", chunk_index, exc)
+                from app.services.graph_extraction_service import ChunkGraph
+                extractions[chunk_index] = ChunkGraph(entities=[], relations=[])
+
+    # Phase 2: 顺序写入 Neo4j
     with driver.session() as session:
+        session.run(
+            """
+            MATCH (d:Document {id: $document_id})-[r:HAS_CHUNK]->(:Chunk)
+            DELETE r
+            """,
+            document_id=str(document_id),
+        )
+        session.run(
+            """
+            MATCH (c:Chunk {document_id: $document_id})
+            DETACH DELETE c
+            """,
+            document_id=str(document_id),
+        )
+
+        for chunk in chunks:
+            chunk_index = int(chunk["chunk_index"])
+            chunk_content = chunk["content"]
+            chunk_node_id = _chunk_id(document_id, chunk_index)
+            extracted = extractions.get(chunk_index)
+            if not extracted:
+                continue
+            entity_types: dict[str, str] = {}
+
+            logger.info("[Graph Sync] Chunk %d: extracted %d entities, %d relations",
+                      chunk_index, len(extracted.entities), len(extracted.relations))
+
             session.run(
                 """
-                MATCH (d:Document {id: $document_id})-[r:HAS_CHUNK]->(:Chunk)
-                DELETE r
+                MERGE (c:Chunk {id: $chunk_id})
+                SET c.document_id = $document_id,
+                    c.space_id = $space_id,
+                    c.filename = $filename,
+                    c.chunk_index = $chunk_index,
+                    c.content = $content
+                WITH c
+                MATCH (d:Document {id: $document_id})
+                MERGE (d)-[:HAS_CHUNK]->(c)
                 """,
+                chunk_id=chunk_node_id,
                 document_id=str(document_id),
-            )
-            session.run(
-                """
-                MATCH (c:Chunk {document_id: $document_id})
-                DETACH DELETE c
-                """,
-                document_id=str(document_id),
+                space_id=str(space_id),
+                filename=filename,
+                chunk_index=chunk_index,
+                content=chunk_content,
             )
 
-            for chunk in chunks:
-                chunk_index = int(chunk["chunk_index"])
-                chunk_content = chunk["content"]
-                chunk_node_id = _chunk_id(document_id, chunk_index)
-                extracted = extract_chunk_graph(chunk_content)
-                entity_types: dict[str, str] = {}
-                
-                logger.info("[Graph Sync] Chunk %d: extracted %d entities, %d relations", 
-                          chunk_index, len(extracted.entities), len(extracted.relations))
-
+            for entity in extracted.entities:
+                entity_name = " ".join(entity.name.strip().split())
+                if not entity_name:
+                    continue
+                entity_types[entity_name] = entity.entity_type
+                entity_id = _entity_id(space_id, entity_name, entity.entity_type)
+                entity_counter += 1
+                mention_entry = entity_mentions.get(entity_id)
+                if mention_entry:
+                    mention_entry["mention_count"] += 1
+                else:
+                    entity_mentions[entity_id] = {
+                        "entity_id": entity_id,
+                        "entity_name": entity_name,
+                        "entity_type": entity.entity_type,
+                        "mention_count": 1,
+                    }
                 session.run(
                     """
-                    MERGE (c:Chunk {id: $chunk_id})
-                    SET c.document_id = $document_id,
-                        c.space_id = $space_id,
-                        c.filename = $filename,
-                        c.chunk_index = $chunk_index,
-                        c.content = $content
-                    WITH c
+                    MERGE (e:Entity {id: $entity_id})
+                    SET e.space_id = $space_id,
+                        e.name = $name,
+                        e.entity_type = $entity_type,
+                        e.aliases = CASE
+                            WHEN e.aliases IS NULL OR size(e.aliases) = 0 THEN [$name]
+                            ELSE e.aliases
+                        END,
+                        e.description = CASE
+                            WHEN $description = '' THEN coalesce(e.description, '')
+                            ELSE $description
+                        END
+                    WITH e
+                    MATCH (c:Chunk {id: $chunk_id})
+                    MERGE (c)-[r:MENTIONS]->(e)
+                    SET r.document_id = $document_id,
+                        r.chunk_index = $chunk_index
+                    WITH e
                     MATCH (d:Document {id: $document_id})
-                    MERGE (d)-[:HAS_CHUNK]->(c)
+                    MERGE (d)-[:MENTIONS_ENTITY]->(e)
                     """,
+                    entity_id=entity_id,
+                    space_id=str(space_id),
+                    name=entity_name,
+                    entity_type=entity.entity_type,
+                    description=entity.description,
                     chunk_id=chunk_node_id,
                     document_id=str(document_id),
-                    space_id=str(space_id),
-                    filename=filename,
                     chunk_index=chunk_index,
-                    content=chunk_content,
                 )
 
-                for entity in extracted.entities:
-                    entity_name = " ".join(entity.name.strip().split())
-                    if not entity_name:
-                        continue
-                    entity_types[entity_name] = entity.entity_type
-                    entity_id = _entity_id(space_id, entity_name, entity.entity_type)
-                    entity_counter += 1
-                    mention_entry = entity_mentions.get(entity_id)
-                    if mention_entry:
-                        mention_entry["mention_count"] += 1
-                    else:
-                        entity_mentions[entity_id] = {
-                            "entity_id": entity_id,
-                            "entity_name": entity_name,
-                            "entity_type": entity.entity_type,
-                            "mention_count": 1,
-                        }
-                    session.run(
-                        """
-                        MERGE (e:Entity {id: $entity_id})
-                        SET e.space_id = $space_id,
-                            e.name = $name,
-                            e.entity_type = $entity_type,
-                            e.aliases = CASE
-                                WHEN e.aliases IS NULL OR size(e.aliases) = 0 THEN [$name]
-                                ELSE e.aliases
-                            END,
-                            e.description = CASE
-                                WHEN $description = '' THEN coalesce(e.description, '')
-                                ELSE $description
-                            END
-                        WITH e
-                        MATCH (c:Chunk {id: $chunk_id})
-                        MERGE (c)-[r:MENTIONS]->(e)
-                        SET r.document_id = $document_id,
-                            r.chunk_index = $chunk_index
-                        WITH e
-                        MATCH (d:Document {id: $document_id})
-                        MERGE (d)-[:MENTIONS_ENTITY]->(e)
-                        """,
-                        entity_id=entity_id,
-                        space_id=str(space_id),
-                        name=entity_name,
-                        entity_type=entity.entity_type,
-                        description=entity.description,
-                        chunk_id=chunk_node_id,
-                        document_id=str(document_id),
-                        chunk_index=chunk_index,
-                    )
+            for relation in extracted.relations:
+                source_name = " ".join(relation.source.strip().split())
+                target_name = " ".join(relation.target.strip().split())
+                source_type = entity_types.get(source_name)
+                target_type = entity_types.get(target_name)
+                if not source_type or not target_type or source_name == target_name:
+                    continue
+                source_id = _entity_id(space_id, source_name, source_type)
+                target_id = _entity_id(space_id, target_name, target_type)
+                relation_counter += 1
+                relation_rows.append(
+                    {
+                        "chunk_index": chunk_index,
+                        "source_entity_id": source_id,
+                        "source_entity_name": source_name,
+                        "target_entity_id": target_id,
+                        "target_entity_name": target_name,
+                        "relation_type": relation.relation_type,
+                        "description": relation.description,
+                    }
+                )
+                session.run(
+                    """
+                    MATCH (source:Entity {id: $source_id})
+                    MATCH (target:Entity {id: $target_id})
+                    MERGE (source)-[r:RELATED_TO {relation_type: $relation_type, chunk_id: $chunk_id}]->(target)
+                    SET r.description = $description,
+                        r.document_id = $document_id,
+                        r.chunk_index = $chunk_index
+                    """,
+                    source_id=source_id,
+                    target_id=target_id,
+                    relation_type=relation.relation_type,
+                    chunk_id=chunk_node_id,
+                    description=relation.description,
+                    document_id=str(document_id),
+                    chunk_index=chunk_index,
+                )
 
-                for relation in extracted.relations:
-                    source_name = " ".join(relation.source.strip().split())
-                    target_name = " ".join(relation.target.strip().split())
-                    source_type = entity_types.get(source_name)
-                    target_type = entity_types.get(target_name)
-                    if not source_type or not target_type or source_name == target_name:
-                        continue
-                    source_id = _entity_id(space_id, source_name, source_type)
-                    target_id = _entity_id(space_id, target_name, target_type)
-                    relation_counter += 1
-                    relation_rows.append(
-                        {
-                            "chunk_index": chunk_index,
-                            "source_entity_id": source_id,
-                            "source_entity_name": source_name,
-                            "target_entity_id": target_id,
-                            "target_entity_name": target_name,
-                            "relation_type": relation.relation_type,
-                            "description": relation.description,
-                        }
-                    )
-                    session.run(
-                        """
-                        MATCH (source:Entity {id: $source_id})
-                        MATCH (target:Entity {id: $target_id})
-                        MERGE (source)-[r:RELATED_TO {relation_type: $relation_type, chunk_id: $chunk_id}]->(target)
-                        SET r.description = $description,
-                            r.document_id = $document_id,
-                            r.chunk_index = $chunk_index
-                        """,
-                        source_id=source_id,
-                        target_id=target_id,
-                        relation_type=relation.relation_type,
-                        chunk_id=chunk_node_id,
-                        description=relation.description,
-                        document_id=str(document_id),
-                        chunk_index=chunk_index,
-                    )
-
-    logger.info("[Graph Sync] Document %s: total entities=%d, relations=%d, entity_mentions=%d", 
+    logger.info("[Graph Sync] Document %s: total entities=%d, relations=%d, entity_mentions=%d",
               document_id, entity_counter, relation_counter, len(entity_mentions))
-    
+
     replace_document_graph_mappings(
         document_id=document_id,
         space_id=space_id,
         entity_rows=list(entity_mentions.values()),
         relation_rows=relation_rows,
     )
-    
-    logger.info("[Graph Sync] Document %s: wrote %d entity rows, %d relation rows to PG", 
+
+    logger.info("[Graph Sync] Document %s: wrote %d entity rows, %d relation rows to PG",
               document_id, len(entity_mentions), len(relation_rows))
 
     return {
@@ -504,6 +554,7 @@ def normalize_space_graph_with_ai_and_persist(space_id: UUID) -> dict:
     entity_lookup = {item["id"]: item for item in entities}
     merged_groups = 0
     affected_entities = 0
+    old_to_canonical: dict[str, str] = {}
 
     driver = get_driver()
     with driver.session() as session:
@@ -524,6 +575,10 @@ def normalize_space_graph_with_ai_and_persist(space_id: UUID) -> dict:
             description = str(group.get("description", "")).strip()
             aliases = sorted({str(alias).strip() for alias in group.get("aliases", []) if str(alias).strip()} | {entity_lookup[entity_id]["name"] for entity_id in entity_ids})
             canonical_id = _entity_id(space_id, canonical_name, entity_type)
+
+            for entity_id in entity_ids:
+                if entity_id != canonical_id:
+                    old_to_canonical[entity_id] = canonical_id
 
             session.run(
                 """
@@ -588,6 +643,26 @@ def normalize_space_graph_with_ai_and_persist(space_id: UUID) -> dict:
         for job in jobs:
             job.aliases_merged = affected_entities - merged_groups
             job.updated_at = _utc_now()
+
+    # 同步更新 PG 中的 document_graph_entities 和 document_graph_relations
+    if old_to_canonical:
+        with session_scope() as db_session:
+            for old_id, canonical_id in old_to_canonical.items():
+                db_session.execute(
+                    update(DocumentGraphEntity)
+                    .where(DocumentGraphEntity.entity_id == old_id)
+                    .values(entity_id=canonical_id)
+                )
+                db_session.execute(
+                    update(DocumentGraphRelation)
+                    .where(DocumentGraphRelation.source_entity_id == old_id)
+                    .values(source_entity_id=canonical_id)
+                )
+                db_session.execute(
+                    update(DocumentGraphRelation)
+                    .where(DocumentGraphRelation.target_entity_id == old_id)
+                    .values(target_entity_id=canonical_id)
+                )
 
     return {
         "merged_groups": merged_groups,
@@ -786,6 +861,82 @@ def sync_pg_to_graph() -> dict:
         "synced_chunks": synced_chunks,
         "synced_entities": synced_entities,
         "synced_relations": synced_relations,
+    }
+
+
+def resync_document_graph(*, document_id: UUID, space_id: UUID) -> dict:
+    with session_scope() as session:
+        document = session.scalar(
+            select(Document).where(Document.id == document_id, Document.space_id == space_id)
+        )
+        if not document:
+            raise HTTPException(status_code=404, detail="Document not found")
+        if document.status.value != "COMPLETED":
+            raise HTTPException(status_code=400, detail="Document is not in COMPLETED status")
+
+        space = session.scalar(select(Space).where(Space.id == space_id))
+        if not space:
+            raise HTTPException(status_code=404, detail="Space not found")
+
+        ensure_graph_job_in_session(session, document_id, space_id)
+
+        metadata = build_tenant_metadata(space.schema_name)
+        chunks_table = metadata.tables[f"{space.schema_name}.chunks"]
+        rows = session.execute(
+            select(chunks_table.c.content, chunks_table.c.metadata)
+            .where(chunks_table.c.document_id == document_id)
+            .order_by(chunks_table.c.created_at.asc())
+        ).mappings().all()
+
+    if not rows:
+        raise HTTPException(status_code=400, detail="Document has no chunks")
+
+    chunks = [
+        {
+            "content": row["content"],
+            "chunk_index": int(row["metadata"].get("chunk_index", 0)),
+        }
+        for row in rows
+    ]
+
+    graph_stats = None
+    graph_error = None
+    try:
+        graph_stats = sync_document_graph(
+            document_id=document_id,
+            space_id=space_id,
+            filename=document.filename,
+            chunks=chunks,
+        )
+    except Exception as exc:
+        graph_error = str(exc)
+        logger.warning("Graph resync failed for document %s: %s", document_id, exc)
+
+    if graph_stats:
+        update_graph_job(
+            document_id=document_id,
+            status=GraphExtractionStatus.COMPLETED,
+            chunk_count=graph_stats["chunk_count"],
+            entity_count=graph_stats["entity_count"],
+            relation_count=graph_stats["relation_count"],
+            aliases_merged=graph_stats["aliases_merged"],
+            error_message=None,
+        )
+    else:
+        update_graph_job(
+            document_id=document_id,
+            status=GraphExtractionStatus.FAILED,
+            error_message=graph_error,
+        )
+
+    return {
+        "document_id": str(document_id),
+        "filename": document.filename,
+        "success": graph_stats is not None,
+        "chunk_count": graph_stats["chunk_count"] if graph_stats else 0,
+        "entity_count": graph_stats["entity_count"] if graph_stats else 0,
+        "relation_count": graph_stats["relation_count"] if graph_stats else 0,
+        "error_message": graph_error,
     }
 
 

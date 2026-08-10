@@ -12,6 +12,8 @@
 - [ ] DashScope Embedding API 密钥
 - [ ] DashScope Reranker API 密钥
 - [ ] MinerU 文档解析 API 密钥
+- [ ] 知识图谱 LLM API 密钥（可与 Embedding 共用）
+- [ ] Lsky Pro 图床 Token（可选，用于图片上传）
 
 ### 3. 配置文件
 - [ ] 复制 `.env.docker` 为 `.env`
@@ -68,6 +70,7 @@ curl -X POST http://localhost:8001/api/v1/auth/register \
 - [ ] 创建测试空间
 - [ ] 上传测试文档
 - [ ] 测试查询功能
+- [ ] 测试知识图谱功能（"知识图谱"页面）
 
 ## 常见问题
 

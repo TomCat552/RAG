@@ -133,68 +133,60 @@ def delete_document_images(document_id: UUID) -> None:
 
 
 def extract_images_from_markdown(content: str) -> list[str]:
-    """从 Markdown 内容中提取图片引用"""
-    # 匹配 ![alt](path) 格式
-    pattern = r'!\[.*?\]\((.*?)\)'
-    matches = re.findall(pattern, content)
+    """从 Markdown 内容中提取图片引用（支持 Markdown 和 HTML img 格式）"""
+    md_pattern = r'!\[.*?\]\((.*?)\)'
+    html_pattern = r'<img\s+[^>]*?src=["\']([^"\']+)["\']'
+    matches = re.findall(md_pattern, content) + re.findall(html_pattern, content)
     return matches
 
 
-def process_document_images(
+def upload_and_replace_images(
     document_id: UUID,
-    schema_name: str,
     content: str,
     upload_dir: Path,
-    space_id: UUID,
-) -> None:
-    """处理文档中的图片：提取、上传到图床、保存关联"""
+) -> str:
+    """上传文档中的图片到图床，返回替换后的文本内容"""
     image_refs = extract_images_from_markdown(content)
     if not image_refs:
         logger.info("[Image Processing] No image references found in document %s", document_id)
-        return
-    
+        return content
+
     logger.info("[Image Processing] Found %s image references in document %s", len(image_refs), document_id)
     logger.info("[Image Processing] Upload directory: %s", upload_dir)
-    
-    # 检查 Lsky Token 是否配置
+
     try:
         token = get_lsky_token()
         logger.info("[Image Processing] Lsky Token: %s", 'configured' if token else 'not configured')
     except Exception as e:
         logger.warning("[Image Processing] Lsky Token not configured: %s", e)
-        return
-    
+        return content
+
     uploaded_images = {}
-    
+
     for image_ref in image_refs:
         logger.info("[Image Processing] Processing image reference: %s", image_ref)
-        
-        # 如果是相对路径，尝试从上传目录读取
+
         if not image_ref.startswith(('http://', 'https://')):
-            # 处理路径：images/xxx.jpg -> 上传目录/images/xxx.jpg
             if image_ref.startswith('images/'):
                 image_path = upload_dir / image_ref
             else:
                 image_path = upload_dir / 'images' / Path(image_ref).name
-            
+
             logger.info("[Image Processing] Looking for image at: %s", image_path)
             logger.info("[Image Processing] File exists: %s", image_path.exists())
-            
+
             if image_path.exists() and image_path.is_file():
                 try:
-                    # 上传到图床
                     logger.info("[Image Processing] Uploading %s to Lsky...", image_path.name)
                     result = upload_to_lsky(image_path)
                     image_key = result['key']
                     image_url = result['url']
                     image_name = result.get('origin_name', Path(image_ref).name)
-                    
+
                     logger.info("[Image Processing] Uploaded successfully: %s", image_url)
-                    
-                    # 保存关联
+
                     save_document_image(document_id, image_key, image_url, image_name)
-                    
-                    # 记录替换映射
+
                     uploaded_images[image_ref] = image_url
                 except Exception as e:
                     logger.error("[Image Processing] Error uploading image %s: %s", image_ref, e)
@@ -202,28 +194,9 @@ def process_document_images(
                     traceback.print_exc()
             else:
                 logger.warning("[Image Processing] Image file not found: %s", image_path)
-    
-    # 如果有图片上传成功，更新 chunks 中的图片引用
-    if uploaded_images:
-        from app.db.postgres import build_tenant_metadata
-        metadata = build_tenant_metadata(schema_name)
-        chunks_table = metadata.tables[f"{schema_name}.chunks"]
-        
-        with session_scope() as session:
-            from sqlalchemy import update
-            chunks = session.execute(
-                select(chunks_table).where(chunks_table.c.document_id == document_id)
-            ).mappings().all()
-            
-            for chunk in chunks:
-                content = chunk['content']
-                new_content = content
-                for old_ref, new_url in uploaded_images.items():
-                    new_content = new_content.replace(old_ref, new_url)
-                
-                if new_content != content:
-                    session.execute(
-                        update(chunks_table)
-                        .where(chunks_table.c.id == chunk['id'])
-                        .values(content=new_content)
-                    )
+
+    new_content = content
+    for old_ref, new_url in uploaded_images.items():
+        new_content = new_content.replace(old_ref, new_url)
+
+    return new_content

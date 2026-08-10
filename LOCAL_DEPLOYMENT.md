@@ -92,6 +92,16 @@ MINERU_API_KEY=your-api-key
 MINERU_MODEL_VERSION=vlm
 MINERU_LANGUAGE=ch
 
+# 知识图谱（必填，可与 Embedding 共用同一 LLM API）
+GRAPH_API_URL=https://dashscope.aliyuncs.com/compatible-mode/v1
+GRAPH_API_KEY=your-api-key
+GRAPH_MODEL=qwen-plus
+GRAPH_TIMEOUT_SECONDS=60
+GRAPH_MAX_ENTITIES_PER_CHUNK=50
+GRAPH_ENTITY_TYPES=Requirement,Module,Feature,TestScenario,Actor,Constraint,BusinessRule,Risk,Priority,DataEntity,Interface,Process
+GRAPH_RELATION_TYPES=BELONGS_TO,DEPENDS_ON,DERIVES_FROM,EXTENDS,IMPLEMENTS,TESTS,COVERS,RELATES_TO,TRIGGERS,FLOWS_TO,CONTRADICTS,HAS_PRIORITY
+GRAPH_CONCURRENCY=3
+
 # CORS 配置
 CORS_ORIGINS=http://localhost:5173,http://localhost:3000
 ```
@@ -207,9 +217,11 @@ npm run preview
 
 ### 手动配置 Lsky 图床
 
-登录后进入"系统管理"页面，添加：
+登录后进入"系统管理"页面，"图床"标签页，添加：
 - `LSKY_API_URL` - 图床 API 地址
 - `LSKY_API_TOKEN` - 图床 Token
+
+配置图床后，文档解析中的图片会自动上传到图床，替换为可访问的 URL。
 
 ## 六、常用命令
 

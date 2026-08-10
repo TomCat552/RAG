@@ -39,6 +39,8 @@ FRONTEND_VERSION=1.0.0
 EMBEDDING_API_KEY=your-embedding-api-key
 RERANKER_API_KEY=your-reranker-api-key
 MINERU_API_KEY=your-mineru-api-key
+GRAPH_API_KEY=your-graph-api-key
+GRAPH_MODEL=qwen-plus
 
 # 管理员账号
 ADMIN_USERNAME=admin
@@ -109,7 +111,10 @@ docker push lightrag/frontend:1.0.0
 
 ### 手动配置
 
-登录后可在"系统管理"页面修改所有配置。
+登录后可在"系统管理"页面修改所有配置，包括：
+- **基础配置**：Embedding、Reranker、MinerU 等 API 配置
+- **知识图谱**：GRAPH_* 系列配置（LLM API、实体类型、关系类型等）
+- **图床**：LSKY_API_URL 和 LSKY_API_TOKEN
 
 ## 常用命令
 

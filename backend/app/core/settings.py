@@ -48,6 +48,7 @@ class Settings(BaseSettings):
     graph_model: str = Field(default="qwen-plus", alias="GRAPH_MODEL")
     graph_timeout_seconds: int = 60
     graph_max_entities_per_chunk: int = 10
+    graph_concurrency: int = Field(default=5, alias="GRAPH_CONCURRENCY")
     graph_entity_types: str = Field(
         default="Requirement,Module,Feature,TestScenario,Actor,Constraint,BusinessRule,Risk,Priority,DataEntity,Interface,Process,Technology,Product,Project,Organization,Person,System,Component,Function,IP_Address,Domain,Vulnerability,Concept,Time,Location,Event,Device,Service,Network,Operation,Document,Field,Software",
         alias="GRAPH_ENTITY_TYPES",

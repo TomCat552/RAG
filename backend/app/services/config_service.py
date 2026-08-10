@@ -276,6 +276,11 @@ def init_system_configs() -> None:
             "value": settings.graph_relation_types,
             "desc": "关系类型列表（逗号分隔）"
         },
+        {
+            "key": "GRAPH_CONCURRENCY",
+            "value": str(settings.graph_concurrency),
+            "desc": "图谱抽取并发数"
+        },
     ]
     
     with session_scope() as session:

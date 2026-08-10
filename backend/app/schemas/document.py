@@ -14,6 +14,8 @@ class DocumentResponse(BaseModel):
     status: str
     created_at: datetime
     progress: dict | None = None
+    graph_status: str | None = None
+    graph_error: str | None = None
 
 
 class UploadDocumentResponse(DocumentResponse):

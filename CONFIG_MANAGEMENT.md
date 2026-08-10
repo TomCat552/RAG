@@ -42,7 +42,24 @@
 | MINERU_MODEL_VERSION | 模型版本 | MINERU_MODEL_VERSION |
 | MINERU_LANGUAGE | 文档语言 | MINERU_LANGUAGE |
 
-### 手动配置（需要 superadmin 在前端配置）
+### 知识图谱配置（从环境变量初始化）
+
+| 配置键 | 说明 | 环境变量 |
+|--------|------|---------|
+| GRAPH_API_URL | 图谱抽取 LLM API 地址 | GRAPH_API_URL |
+| GRAPH_API_KEY | 图谱抽取 LLM API 密钥 | GRAPH_API_KEY |
+| GRAPH_MODEL | 图谱抽取 LLM 模型 | GRAPH_MODEL |
+| GRAPH_TIMEOUT_SECONDS | 请求超时时间（秒） | GRAPH_TIMEOUT_SECONDS |
+| GRAPH_MAX_ENTITIES_PER_CHUNK | 每个 chunk 最大实体数 | GRAPH_MAX_ENTITIES_PER_CHUNK |
+| GRAPH_ENTITY_TYPES | 实体类型列表（逗号分隔） | GRAPH_ENTITY_TYPES |
+| GRAPH_RELATION_TYPES | 关系类型列表（逗号分隔） | GRAPH_RELATION_TYPES |
+| GRAPH_CONCURRENCY | 并发抽取数 | GRAPH_CONCURRENCY |
+
+默认实体类型：`Requirement,Module,Feature,TestScenario,Actor,Constraint,BusinessRule,Risk,Priority,DataEntity,Interface,Process`
+
+默认关系类型：`BELONGS_TO,DEPENDS_ON,DERIVES_FROM,EXTENDS,IMPLEMENTS,TESTS,COVERS,RELATES_TO,TRIGGERS,FLOWS_TO,CONTRADICTS,HAS_PRIORITY`
+
+### 图床配置（手动配置）
 
 | 配置键 | 说明 |
 |--------|------|
@@ -71,6 +88,8 @@ admin_password: str = Field(default="", alias="ADMIN_PASSWORD")
 - `embedding_service.py`: 从数据库读取 EMBEDDING_* 配置
 - `reranker_service.py`: 从数据库读取 RERANKER_* 配置
 - `mineru_service.py`: 从数据库读取 MINERU_* 配置
+- `graph_extraction_service.py`: 从数据库读取 GRAPH_* 配置
+- `lsky_service.py`: 从数据库读取 LSKY_* 配置
 
 ### 4. bootstrap.py
 
@@ -94,6 +113,11 @@ EMBEDDING_API_KEY=sk-xxx
 RERANKER_API_KEY=sk-xxx
 MINERU_API_KEY=xxx
 JWT_SECRET=your-secret-key
+
+# 知识图谱（可与 Embedding 共用同一 LLM API）
+GRAPH_API_URL=https://dashscope.aliyuncs.com/compatible-mode/v1
+GRAPH_API_KEY=sk-xxx
+GRAPH_MODEL=qwen-plus
 ```
 
 ## 数据库配置查看

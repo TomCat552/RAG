@@ -54,7 +54,7 @@ def build_graph_normalization_prompt(entities: list[dict], relations: list[dict]
 
 
 def normalize_space_graph_with_ai(entities: list[dict], relations: list[dict]) -> list[dict]:
-    api_key, api_url, model, timeout, _ = _get_graph_config()
+    api_key, api_url, model, timeout, max_entities, entity_types, relation_types = _get_graph_config()
     client = _client(api_key, api_url, timeout)
     response = client.chat.completions.create(
         model=model,

@@ -30,6 +30,8 @@ export type DocumentResult = {
     message: string | null;
     last_error: string | null;
   } | null;
+  graph_status: string | null;
+  graph_error: string | null;
 };
 
 export type DocumentListResponse = {

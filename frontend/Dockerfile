@@ -1,4 +1,4 @@
-FROM node:20-alpine as builder
+FROM swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/node:20-alpine3.20 as builder
 
 WORKDIR /app
 
@@ -12,10 +12,12 @@ RUN npm ci
 COPY . .
 
 # Build the application
-RUN npm run build
+RUN npm ci \
+    && chmod -R +x node_modules/.bin/ \
+    && npm run build
 
 # Production stage
-FROM nginx:alpine
+FROM swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/nginx:alpine3.22-slim
 
 # Copy nginx config
 COPY nginx.conf /etc/nginx/conf.d/default.conf

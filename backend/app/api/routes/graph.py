@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from uuid import UUID
+
 from fastapi import APIRouter
 from fastapi import HTTPException
 from fastapi import Query
@@ -9,7 +11,7 @@ from app.schemas.graph import GraphSyncResponse
 from app.schemas.graph_query import GraphEntityDetailResponse, GraphExtractionJobResponse, GraphNormalizeResponse, GraphOverviewResponse
 from app.api.space_deps import SpaceAccess, SpaceAdminAccess
 from app.services.config_service import is_superadmin
-from app.services.graph_service import get_entity_graph_detail, get_graph_jobs, get_space_graph, normalize_space_graph_with_ai_and_persist, sync_pg_to_graph
+from app.services.graph_service import get_entity_graph_detail, get_graph_jobs, get_space_graph, normalize_space_graph_with_ai_and_persist, resync_document_graph, sync_pg_to_graph
 
 
 router = APIRouter()
@@ -47,3 +49,12 @@ def get_entity_detail_endpoint(
 @router.post("/spaces/{space_id}/normalize", response_model=GraphNormalizeResponse)
 def normalize_space_graph_endpoint(access: SpaceAdminAccess = ...) -> dict:
     return normalize_space_graph_with_ai_and_persist(access["space_id"])
+
+
+@router.post("/spaces/{space_id}/documents/{document_id}/resync")
+def resync_document_graph_endpoint(
+    space_id: UUID,
+    document_id: UUID,
+    access: SpaceAdminAccess = ...,
+) -> dict:
+    return resync_document_graph(document_id=document_id, space_id=space_id)

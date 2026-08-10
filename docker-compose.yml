@@ -12,7 +12,7 @@ services:
     ports:
       - "${PGPORT:-5432}:5432"
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - ./data/postgres:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U lightrag"]
       interval: 10s
@@ -25,12 +25,14 @@ services:
     image: swr.cn-north-4.myhuaweicloud.com/ddn-k8s/quay.io/opstree/redis:v7.0.5
     container_name: lightrag-redis
     user: "0:0"
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-lightrag123}
     ports:
       - "${REDIS_PORT:-6379}:6379"
     volumes:
-      - redis_data:/data
+      - ./data/redis:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:-lightrag123}", "ping"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -47,8 +49,8 @@ services:
       - "7474:7474"
       - "7687:7687"
     volumes:
-      - neo4j_data:/data
-      - neo4j_logs:/logs
+      - ./data/neo4j/data:/data
+      - ./data/neo4j/logs:/logs
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:7474 || exit 1"]
       interval: 15s
@@ -63,7 +65,7 @@ services:
     ports:
       - "${LSKY_PORT:-8000}:8089"
     volumes:
-      - lsky_data:/var/www/html
+      - ./data/lsky:/var/www/html
     restart: unless-stopped
 
   # Backend API
@@ -73,6 +75,8 @@ services:
       context: ./backend
       dockerfile: Dockerfile
     container_name: lightrag-backend
+    env_file:
+      - ./backend/.env
     environment:
       # Database
       PGHOST: postgres
@@ -112,6 +116,20 @@ services:
       MINERU_API_KEY: ${MINERU_API_KEY}
       MINERU_MODEL_VERSION: ${MINERU_MODEL_VERSION:-vlm}
       MINERU_LANGUAGE: ${MINERU_LANGUAGE:-ch}
+
+      # Graph
+      GRAPH_API_URL: ${GRAPH_API_URL:-https://dashscope.aliyuncs.com/compatible-mode/v1}
+      GRAPH_API_KEY: ${GRAPH_API_KEY}
+      GRAPH_MODEL: ${GRAPH_MODEL:-qwen-plus}
+      GRAPH_TIMEOUT_SECONDS: ${GRAPH_TIMEOUT_SECONDS:-60}
+      GRAPH_MAX_ENTITIES_PER_CHUNK: ${GRAPH_MAX_ENTITIES_PER_CHUNK:-10}
+      GRAPH_ENTITY_TYPES: ${GRAPH_ENTITY_TYPES:-Requirement,Module,Feature,TestScenario,Actor,Constraint,BusinessRule,Risk,Priority,DataEntity,Interface,Process}
+      GRAPH_RELATION_TYPES: ${GRAPH_RELATION_TYPES:-BELONGS_TO,DEPENDS_ON,DERIVES_FROM,EXTENDS,IMPLEMENTS,TESTS,COVERS,RELATES_TO,TRIGGERS,FLOWS_TO,CONTRADICTS,HAS_PRIORITY}
+      GRAPH_CONCURRENCY: ${GRAPH_CONCURRENCY:-5}
+
+      # Lsky
+      LSKY_API_URL: ${LSKY_API_URL:-http://lsky-pro:8089/api/v1}
+      LSKY_API_TOKEN: ${LSKY_API_TOKEN}
       
       # Admin
       ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
@@ -122,8 +140,8 @@ services:
     ports:
       - "${BACKEND_PORT:-8001}:8000"
     volumes:
-      - storage_data:/app/storage
-      - backend_logs:/app/logs
+      - ./storage:/app/storage
+      - ./logs/backend:/app/logs
     depends_on:
       postgres:
         condition: service_healthy
@@ -182,9 +200,23 @@ services:
       MINERU_API_KEY: ${MINERU_API_KEY}
       MINERU_MODEL_VERSION: ${MINERU_MODEL_VERSION:-vlm}
       MINERU_LANGUAGE: ${MINERU_LANGUAGE:-ch}
+
+      # Graph
+      GRAPH_API_URL: ${GRAPH_API_URL:-https://dashscope.aliyuncs.com/compatible-mode/v1}
+      GRAPH_API_KEY: ${GRAPH_API_KEY}
+      GRAPH_MODEL: ${GRAPH_MODEL:-qwen-plus}
+      GRAPH_TIMEOUT_SECONDS: ${GRAPH_TIMEOUT_SECONDS:-60}
+      GRAPH_MAX_ENTITIES_PER_CHUNK: ${GRAPH_MAX_ENTITIES_PER_CHUNK:-10}
+      GRAPH_ENTITY_TYPES: ${GRAPH_ENTITY_TYPES:-Requirement,Module,Feature,TestScenario,Actor,Constraint,BusinessRule,Risk,Priority,DataEntity,Interface,Process}
+      GRAPH_RELATION_TYPES: ${GRAPH_RELATION_TYPES:-BELONGS_TO,DEPENDS_ON,DERIVES_FROM,EXTENDS,IMPLEMENTS,TESTS,COVERS,RELATES_TO,TRIGGERS,FLOWS_TO,CONTRADICTS,HAS_PRIORITY}
+      GRAPH_CONCURRENCY: ${GRAPH_CONCURRENCY:-5}
+
+      # Lsky
+      LSKY_API_URL: ${LSKY_API_URL:-http://lsky-pro:8089/api/v1}
+      LSKY_API_TOKEN: ${LSKY_API_TOKEN}
     volumes:
-      - storage_data:/app/storage
-      - backend_logs:/app/logs
+      - ./storage:/app/storage
+      - ./logs/backend:/app/logs
     depends_on:
       postgres:
         condition: service_healthy
@@ -206,12 +238,3 @@ services:
     depends_on:
       - backend
     restart: unless-stopped
-
-volumes:
-  postgres_data:
-  redis_data:
-  neo4j_data:
-  neo4j_logs:
-  lsky_data:
-  storage_data:
-  backend_logs:

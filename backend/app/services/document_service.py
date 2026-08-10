@@ -10,7 +10,7 @@ from sqlalchemy import delete, insert, select
 
 from app.core.settings import get_settings
 from app.db.redis import delete_document_progress, enqueue_document_task, get_document_progress, set_document_progress
-from app.db.models import Document, DocumentGraphEntity, DocumentGraphRelation, DocumentStatus, GraphExtractionStatus
+from app.db.models import Document, DocumentGraphEntity, DocumentGraphRelation, DocumentStatus, GraphExtractionJob, GraphExtractionStatus
 from app.db.postgres import build_tenant_metadata, session_scope
 from app.services.embedding_service import embed_texts
 from app.services.graph_service import (
@@ -47,8 +47,8 @@ SUPPORTED_EXTENSIONS = {
 CHUNK_SIZE = 800
 
 
-def build_document_response(document: Document) -> dict:
-    return {
+def build_document_response(document: Document, graph_job: object | None = None) -> dict:
+    result = {
         "id": document.id,
         "space_id": document.space_id,
         "filename": document.filename,
@@ -56,7 +56,13 @@ def build_document_response(document: Document) -> dict:
         "status": document.status.value,
         "created_at": document.created_at,
         "progress": get_document_progress(str(document.id)),
+        "graph_status": None,
+        "graph_error": None,
     }
+    if graph_job is not None:
+        result["graph_status"] = graph_job.status.value
+        result["graph_error"] = graph_job.error_message
+    return result
 
 
 def save_uploaded_document(space_id: UUID, file: UploadFile) -> tuple[Path, str]:
@@ -180,6 +186,23 @@ def process_document_task(document_id: UUID, space_id: UUID, schema_name: str, f
     )
     text = extract_text(target_path)
 
+    # 图片上传到图床（在切分和向量化之前，确保后续流程使用最终内容）
+    from app.services.lsky_service import upload_and_replace_images
+    from app.services.mineru_service import get_parsed_dir
+    try:
+        parsed_dir = get_parsed_dir(target_path)
+        if parsed_dir.exists():
+            image_base_dir = parsed_dir
+        else:
+            image_base_dir = Path(settings.upload_dir) / str(space_id)
+
+        logger.info("[Document Processing] Image base directory: %s", image_base_dir)
+        text = upload_and_replace_images(document_id, text, image_base_dir)
+    except Exception as e:
+        logger.warning("Failed to process document images: %s", e)
+        import traceback
+        traceback.print_exc()
+
     set_document_progress(
         str(document_id),
         {
@@ -262,49 +285,37 @@ def process_document_task(document_id: UUID, space_id: UUID, schema_name: str, f
             "last_error": None,
         },
     )
-    graph_stats = sync_document_graph(
-        document_id=document_id,
-        space_id=space_id,
-        filename=filename,
-        chunks=[
-            {
-                "content": chunk,
-                "chunk_index": index,
-            }
-            for index, chunk in enumerate(chunks)
-        ],
-    )
-    update_graph_job(
-        document_id=document_id,
-        space_id=space_id,
-        status=GraphExtractionStatus.COMPLETED,
-        chunk_count=graph_stats["chunk_count"],
-        entity_count=graph_stats["entity_count"],
-        relation_count=graph_stats["relation_count"],
-        aliases_merged=graph_stats["aliases_merged"],
-        error_message=None,
-    )
-    
-    # 处理文档中的图片（上传到图床）
-    from app.services.lsky_service import process_document_images
-    from app.services.mineru_service import get_parsed_dir
     try:
-        # 获取解析输出目录（MinerU 会将 ZIP 解压到此目录）
-        parsed_dir = get_parsed_dir(target_path)
-        
-        # 使用解析目录（图片在 parsed/images/ 中）
-        if parsed_dir.exists():
-            image_base_dir = parsed_dir
-        else:
-            image_base_dir = Path(settings.upload_dir) / str(space_id)
-        
-        logger.info("[Document Processing] Image base directory: %s", image_base_dir)
-        process_document_images(document_id, schema_name, text, image_base_dir, space_id)
-    except Exception as e:
-        # 图片处理失败不影响文档状态
-        logger.warning("Failed to process document images: %s", e)
-        import traceback
-        traceback.print_exc()
+        graph_stats = sync_document_graph(
+            document_id=document_id,
+            space_id=space_id,
+            filename=filename,
+            chunks=[
+                {
+                    "content": chunk,
+                    "chunk_index": index,
+                }
+                for index, chunk in enumerate(chunks)
+            ],
+        )
+        update_graph_job(
+            document_id=document_id,
+            space_id=space_id,
+            status=GraphExtractionStatus.COMPLETED,
+            chunk_count=graph_stats["chunk_count"],
+            entity_count=graph_stats["entity_count"],
+            relation_count=graph_stats["relation_count"],
+            aliases_merged=graph_stats["aliases_merged"],
+            error_message=None,
+        )
+    except Exception as exc:
+        logger.warning("Graph sync failed for document %s, continuing: %s", document_id, exc)
+        update_graph_job(
+            document_id=document_id,
+            space_id=space_id,
+            status=GraphExtractionStatus.FAILED,
+            error_message=str(exc),
+        )
     
     set_document_progress(
         str(document_id),
@@ -413,9 +424,16 @@ def list_documents(space_id: UUID, page: int = 1, page_size: int = 20, keyword: 
             .offset(offset)
             .limit(page_size)
         ).scalars().all()
+
+        # 批量查询图谱 job，避免 N+1
+        doc_ids = [row.id for row in rows]
+        jobs = session.execute(
+            select(GraphExtractionJob).where(GraphExtractionJob.document_id.in_(doc_ids))
+        ).scalars().all()
+        job_map = {job.document_id: job for job in jobs}
         
         return {
-            "items": [build_document_response(row) for row in rows],
+            "items": [build_document_response(row, job_map.get(row.id)) for row in rows],
             "total": total,
             "page": page,
             "page_size": page_size,

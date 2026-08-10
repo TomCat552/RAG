@@ -6,7 +6,7 @@ import { Input } from "../components/ui/input";
 import { Button } from "../components/ui/button";
 import { 
   FileText, Upload, Trash2, Search, RefreshCw, X, 
-  CheckCircle2, Clock, AlertTriangle, Eye, AlertCircle
+  CheckCircle2, Clock, AlertTriangle, Eye, AlertCircle, Network
 } from "lucide-react";
 
 type DocumentsPageProps = {
@@ -31,6 +31,7 @@ export function DocumentsPage({ selectedSpace, token, userRole }: DocumentsPageP
   const [deleting, setDeleting] = useState<string | null>(null);
   const [selectedDocs, setSelectedDocs] = useState<Set<string>>(new Set());
   const [batchDeleting, setBatchDeleting] = useState(false);
+  const [resyncing, setResyncing] = useState<string | null>(null);
 
   const isAdmin = userRole === "ADMIN";
   const isReadonly = userRole === "READONLY";
@@ -142,6 +143,28 @@ export function DocumentsPage({ selectedSpace, token, userRole }: DocumentsPageP
       alert(err instanceof Error ? err.message : "批量删除失败");
     } finally {
       setBatchDeleting(false);
+    }
+  };
+
+  const handleResync = async (documentId: string, filename: string) => {
+    if (!selectedSpace) return;
+    if (!confirm(`确定要重新同步文档 "${filename}" 的知识图谱吗？\n\n此操作会重新调用 AI 抽取实体和关系。`)) {
+      return;
+    }
+
+    setResyncing(documentId);
+    try {
+      const result = await api.resyncDocumentGraph(token, selectedSpace.id, documentId);
+      if (result.success) {
+        alert(`图谱同步完成：${result.entity_count} 个实体，${result.relation_count} 个关系`);
+      } else {
+        alert(`图谱同步失败：${result.error_message || "未知错误"}`);
+      }
+      await loadDocuments();
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "图谱同步失败");
+    } finally {
+      setResyncing(null);
     }
   };
 
@@ -405,6 +428,30 @@ export function DocumentsPage({ selectedSpace, token, userRole }: DocumentsPageP
                             <AlertTriangle className="w-4 h-4" /> <span className="text-xs font-medium">失败</span>
                           </span>
                         )}
+                        {doc.graph_status && doc.status === "COMPLETED" && (
+                          <div className="mt-1">
+                            {doc.graph_status === "COMPLETED" && (
+                              <span className="inline-flex items-center gap-1 text-xs text-emerald-500 dark:text-emerald-400">
+                                <Network className="w-3 h-3" /> 图谱已同步
+                              </span>
+                            )}
+                            {doc.graph_status === "FAILED" && (
+                              <span className="inline-flex items-center gap-1 text-xs text-orange-500 dark:text-orange-400" title={doc.graph_error || undefined}>
+                                <AlertTriangle className="w-3 h-3" /> 图谱失败
+                              </span>
+                            )}
+                            {doc.graph_status === "PROCESSING" && (
+                              <span className="inline-flex items-center gap-1 text-xs text-blue-500 dark:text-blue-400">
+                                <RefreshCw className="w-3 h-3 animate-spin" /> 图谱处理中
+                              </span>
+                            )}
+                            {doc.graph_status === "PENDING" && (
+                              <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
+                                <Clock className="w-3 h-3" /> 图谱等待中
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </td>
                       <td className="px-6 py-4 text-muted-foreground">
                         {doc.progress ? (
@@ -432,6 +479,22 @@ export function DocumentsPage({ selectedSpace, token, userRole }: DocumentsPageP
                               <Eye className="w-4 h-4" />
                             )}
                           </Button>
+                          {canDelete && doc.status === "COMPLETED" && doc.graph_status === "FAILED" && (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => handleResync(doc.id, doc.filename)}
+                              disabled={resyncing === doc.id}
+                              title={`图谱同步失败：${doc.graph_error || "未知错误"}，点击重新同步`}
+                              className="border-orange-300 text-orange-600 hover:bg-orange-50 dark:border-orange-700 dark:text-orange-400 dark:hover:bg-orange-900/20"
+                            >
+                              {resyncing === doc.id ? (
+                                <RefreshCw className="w-4 h-4 animate-spin" />
+                              ) : (
+                                <Network className="w-4 h-4" />
+                              )}
+                            </Button>
+                          )}
                           {canDelete && (
                             <Button
                               variant="outline"
