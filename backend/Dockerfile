@@ -2,9 +2,9 @@ FROM swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/python:3.11-slim
 
 WORKDIR /app
 
-# Install system dependencies
-RUN sed -i 's|deb.debian.org|mirrors.aliyun.com|g' /etc/apt/sources.list \
-    && sed -i 's|security.debian.org|mirrors.aliyun.com|g' /etc/apt/sources.list \
+# Install system dependencies — Debian 12+ uses .sources file
+RUN sed -i 's|deb.debian.org|mirrors.aliyun.com|g' /etc/apt/sources.list.d/debian.sources \
+    && sed -i 's|security.debian.org|mirrors.aliyun.com|g' /etc/apt/sources.list.d/debian.sources \
     && apt-get update && apt-get install -y --no-install-recommends \
     gcc \
     libpq-dev \
